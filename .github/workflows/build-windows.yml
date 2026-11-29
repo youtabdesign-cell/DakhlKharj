@@ -1,37 +1,32 @@
-
 name: Build Windows EXE
-
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-
       - name: Install PyInstaller
         run: python -m pip install --upgrade pip pyinstaller
-
       - name: Build standalone EXE
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name DakhlKharj DakhlKharj.py
-
       - name: Prepare portable folder
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist\Data\Backups | Out-Null
-          "DakhlKharj v1.0.0" | Set-Content dist\README.txt
-
-      - uses: actions/upload-artifact@v4
+          @'
+          DakhlKharj v1.1.0
+          Keep Data beside DakhlKharj.exe.
+          To update, close the app and replace only DakhlKharj.exe.
+          '@ | Set-Content dist\README.txt -Encoding utf8
+      - uses: actions/upload-artifact@v5
         with:
           name: DakhlKharj-Windows-x64
           path: dist/
