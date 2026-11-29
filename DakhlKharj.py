@@ -9,7 +9,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_NAME = "دخل‌وخرج"
 
 def app_root():
@@ -68,15 +68,16 @@ class Store:
     def close(self): self.conn.close()
 
 class App(tk.Tk):
-    BG="#111827"; PANEL="#1f2937"; PANEL2="#273449"; FG="#f3f4f6"
-    MUTED="#9ca3af"; ACCENT="#38bdf8"; GREEN="#34d399"; RED="#fb7185"
+    # Light, high-contrast daytime palette
+    BG="#f3f6fb"; PANEL="#ffffff"; PANEL2="#eef3f9"; FG="#172033"
+    MUTED="#64748b"; ACCENT="#2563eb"; GREEN="#059669"; RED="#dc2626"
     CATEGORIES=["مصالح","دستمزد","حمل‌ونقل","تجهیزات","اجاره","خدمات","سایر"]
 
     def __init__(self):
         super().__init__()
         self.title(f"دخل‌وخرج | نسخه {APP_VERSION}")
-        self.geometry("1180x760")
-        self.minsize(980,650)
+        self.geometry("1280x820")
+        self.minsize(1060,700)
         self.configure(bg=self.BG)
         self.store=Store()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -84,12 +85,13 @@ class App(tk.Tk):
         try: self.style.theme_use("clam")
         except: pass
         self.style.configure("Treeview", background=self.PANEL, foreground=self.FG,
-                             fieldbackground=self.PANEL, rowheight=30, borderwidth=0)
-        self.style.configure("Treeview.Heading", background=self.PANEL2, foreground=self.FG,
-                             relief="flat", font=("Tahoma",10,"bold"))
-        self.style.map("Treeview", background=[("selected","#164e63")], foreground=[("selected","white")])
+                             fieldbackground=self.PANEL, rowheight=36, borderwidth=0,
+                             font=("Tahoma",10))
+        self.style.configure("Treeview.Heading", background="#e5edf7", foreground="#243247",
+                             relief="flat", font=("Tahoma",10,"bold"), padding=9)
+        self.style.map("Treeview", background=[("selected","#dbeafe")], foreground=[("selected","#1e3a8a")])
         self.style.configure("TCombobox", fieldbackground=self.PANEL2, background=self.PANEL2,
-                             foreground=self.FG, arrowcolor=self.FG)
+                             foreground=self.FG, arrowcolor=self.FG, padding=6)
         self.build()
         self.refresh_all()
 
@@ -98,8 +100,8 @@ class App(tk.Tk):
                         font=("Tahoma",size,"bold" if bold else "normal"))
 
     def button(self,parent,text,command,kind="normal"):
-        colors={"normal":("#334155",self.FG),"accent":("#0369a1","white"),
-                "green":("#047857","white"),"red":("#9f1239","white")}
+        colors={"normal":("#e2e8f0","#1e293b"),"accent":("#2563eb","white"),
+                "green":("#059669","white"),"red":("#dc2626","white")}
         bg,fg=colors[kind]
         return tk.Button(parent,text=text,command=command,bg=bg,fg=fg,
                          activebackground=bg,activeforeground=fg,relief="flat",
@@ -108,22 +110,22 @@ class App(tk.Tk):
     def entry(self,parent,var,width=20):
         return tk.Entry(parent,textvariable=var,width=width,bg=self.PANEL2,fg=self.FG,
                         insertbackground=self.FG,relief="flat",font=("Tahoma",10),
-                        highlightthickness=1,highlightbackground="#475569")
+                        highlightthickness=1,highlightbackground="#cbd5e1")
 
     def build(self):
-        top=tk.Frame(self,bg="#0b1220",height=76); top.pack(fill="x")
-        tk.Label(top,text="دخل‌وخرج",bg="#0b1220",fg="white",
-                 font=("Tahoma",22,"bold")).pack(side="right",padx=24,pady=18)
-        tk.Label(top,text=f"مدیریت هزینه پروژه‌ها  |  نسخه {APP_VERSION}",
-                 bg="#0b1220",fg=self.MUTED,font=("Tahoma",10)).pack(side="right",pady=27)
-        nav=tk.Frame(self,bg=self.BG); nav.pack(fill="x",padx=18,pady=(12,4))
-        for txt,cmd in [("داشبورد",self.show_dashboard),("ثبت هزینه",self.show_add_expense),
-                        ("پروژه‌ها",self.show_projects),("فهرست هزینه‌ها",self.show_expenses),
-                        ("پشتیبان‌گیری",self.backup_now)]:
-            self.button(nav,txt,cmd,"accent" if txt=="داشبورد" else "normal").pack(side="right",padx=4)
+        top=tk.Frame(self,bg="#ffffff",height=82,highlightbackground="#dbe4ef",highlightthickness=1); top.pack(fill="x")
+        tk.Label(top,text="💼  دخل‌وخرج",bg="#ffffff",fg="#172554",
+                 font=("Tahoma",23,"bold")).pack(side="right",padx=24,pady=18)
+        tk.Label(top,text=f"مدیریت هوشمند هزینه پروژه‌ها  |  نسخه {APP_VERSION}",
+                 bg="#ffffff",fg=self.MUTED,font=("Tahoma",10)).pack(side="right",pady=29)
+        nav=tk.Frame(self,bg=self.BG); nav.pack(fill="x",padx=18,pady=(14,4))
+        for txt,cmd in [("🏠 داشبورد",self.show_dashboard),("➕ ثبت هزینه",self.show_add_expense),
+                        ("🏗 پروژه‌ها",self.show_projects),("📋 هزینه‌ها",self.show_expenses),
+                        ("📊 گزارش‌ها",self.show_reports),("💾 پشتیبان",self.backup_now)]:
+            self.button(nav,txt,cmd,"accent" if "داشبورد" in txt else "normal").pack(side="right",padx=4)
         self.content=tk.Frame(self,bg=self.BG); self.content.pack(fill="both",expand=True,padx=20,pady=14)
         self.status=tk.Label(self,text=f"اطلاعات در مسیر محلی Data ذخیره می‌شود: {DATA_DIR}",
-                             bg="#0b1220",fg=self.MUTED,anchor="w",font=("Tahoma",8),padx=10,pady=6)
+                             bg="#e8eef6",fg=self.MUTED,anchor="w",font=("Tahoma",8),padx=10,pady=7)
         self.status.pack(fill="x",side="bottom")
 
     def clear(self):
@@ -189,12 +191,14 @@ class App(tk.Tk):
         date=tk.StringVar(value=datetime.now().strftime("%Y/%m/%d")); desc=tk.StringVar()
         self.form_field(form,"پروژه",ttk.Combobox(form,textvariable=project_var,values=list(project_map),state="readonly",width=35))
         self.form_field(form,"دسته‌بندی",ttk.Combobox(form,textvariable=cat,values=self.CATEGORIES,state="readonly",width=35))
-        self.form_field(form,"مبلغ (تومان)",self.entry(form,amount,38))
+        amount_entry=self.entry(form,amount,38)
+        amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount))
+        self.form_field(form,"مبلغ (تومان)  |  جداکننده سه‌رقمی با /",amount_entry)
         self.form_field(form,"تاریخ (شمسی یا دلخواه)",self.entry(form,date,38))
         self.form_field(form,"شرح هزینه",self.entry(form,desc,55))
         def save():
             try:
-                a=int(amount.get().replace(",","").strip())
+                a=int(amount.get().replace(",","").replace("/","").replace("٬","").strip())
                 if a<=0: raise ValueError()
                 d=date.get().strip()
                 if not d: raise ValueError()
@@ -209,6 +213,16 @@ class App(tk.Tk):
                 messagebox.showerror("ورودی نامعتبر","مبلغ باید عدد صحیح بزرگ‌تر از صفر و تاریخ الزامی است.")
             except Exception as e: messagebox.showerror("خطا",str(e))
         self.button(form,"ثبت هزینه",save,"green").pack(anchor="e",pady=(18,0))
+
+    def format_amount_entry(self, widget, variable):
+        raw=variable.get().replace("/","").replace(",","").replace(" ","")
+        digits="".join(ch for ch in raw if ch.isdigit())
+        if not digits:
+            variable.set(""); return
+        formatted=f"{int(digits):,}".replace(",","/")
+        if variable.get()!=formatted:
+            variable.set(formatted)
+            widget.icursor(tk.END)
 
     def form_field(self,parent,title,widget):
         # Pack each widget into its actual Tk master; Tk does not allow
@@ -293,8 +307,104 @@ class App(tk.Tk):
                 self.store.backup()
                 self.store.conn.execute("DELETE FROM expenses WHERE id=?",(int(sel[0]),))
                 self.store.conn.commit(); load()
-        self.button(actions,"حذف هزینه انتخاب‌شده",delete_expense,"red").pack(side="right")
-        self.button(actions,"خروجی CSV",self.export_csv).pack(side="right",padx=8)
+        self.button(actions,"✏️ اصلاح هزینه انتخاب‌شده",lambda:self.edit_expense(tree,load),"accent").pack(side="right",padx=5)
+        self.button(actions,"🗑 حذف هزینه انتخاب‌شده",delete_expense,"red").pack(side="right",padx=5)
+        self.button(actions,"📤 خروجی CSV",self.export_csv).pack(side="right",padx=5)
+
+    def edit_expense(self, tree, reload_callback):
+        selected=tree.selection()
+        if not selected:
+            messagebox.showinfo("انتخاب هزینه","ابتدا یک هزینه را از فهرست انتخاب کنید."); return
+        expense_id=int(selected[0])
+        row=self.store.conn.execute("SELECT * FROM expenses WHERE id=?",(expense_id,)).fetchone()
+        if not row: return
+        win=tk.Toplevel(self); win.title("اصلاح هزینه"); win.geometry("520x590"); win.configure(bg=self.BG); win.transient(self); win.grab_set()
+        self.label(win,"✏️ اصلاح اطلاعات هزینه",16,bold=True).pack(anchor="e",padx=22,pady=18)
+        form=tk.Frame(win,bg=self.PANEL,padx=22,pady=18); form.pack(fill="both",expand=True,padx=18,pady=8)
+        projects=self.store.conn.execute("SELECT id,name FROM projects ORDER BY name").fetchall()
+        pmap={"بدون پروژه":None}
+        for pr in projects: pmap[pr["name"]]=pr["id"]
+        current_project=next((name for name,pid in pmap.items() if pid==row["project_id"]),"بدون پروژه")
+        project_var=tk.StringVar(value=current_project); category_var=tk.StringVar(value=row["category"])
+        amount_var=tk.StringVar(value=f"{row['amount']:,}".replace(",","/")); date_var=tk.StringVar(value=row["date"]); desc_var=tk.StringVar(value=row["description"])
+        self.form_field(form,"پروژه",ttk.Combobox(form,textvariable=project_var,values=list(pmap),state="readonly",width=38))
+        self.form_field(form,"دسته‌بندی",ttk.Combobox(form,textvariable=category_var,values=self.CATEGORIES,state="readonly",width=38))
+        amount_entry=self.entry(form,amount_var,40); amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount_var))
+        self.form_field(form,"مبلغ (تومان)",amount_entry)
+        self.form_field(form,"تاریخ",self.entry(form,date_var,40))
+        self.form_field(form,"شرح هزینه",self.entry(form,desc_var,50))
+        def save_edit():
+            try:
+                amount=int(amount_var.get().replace("/","").replace(",","").strip())
+                if amount<=0 or not date_var.get().strip(): raise ValueError
+                self.store.backup()
+                self.store.conn.execute("""UPDATE expenses SET project_id=?,category=?,amount=?,date=?,description=? WHERE id=?""",
+                    (pmap[project_var.get()],category_var.get(),amount,date_var.get().strip(),desc_var.get().strip(),expense_id))
+                self.store.conn.commit(); win.destroy(); reload_callback()
+                messagebox.showinfo("ذخیره شد","اصلاحات هزینه با موفقیت ذخیره شد.")
+            except ValueError: messagebox.showerror("ورودی نامعتبر","مبلغ باید عدد صحیح بزرگ‌تر از صفر باشد و تاریخ خالی نباشد.")
+            except Exception as exc: messagebox.showerror("خطا",str(exc))
+        self.button(form,"💾 ذخیره اصلاحات",save_edit,"green").pack(anchor="e",pady=18)
+
+    def show_reports(self):
+        self.clear()
+        self.label(self.content,"📊 گزارش‌گیری هزینه‌ها",18,bold=True).pack(anchor="e",pady=(0,14))
+        controls=tk.Frame(self.content,bg=self.PANEL,padx=16,pady=14); controls.pack(fill="x")
+        report_type=tk.StringVar(value="خلاصه به تفکیک پروژه")
+        start_var=tk.StringVar(); end_var=tk.StringVar()
+        self.label(controls,"نوع گزارش",9,self.MUTED).pack(side="right",padx=5)
+        ttk.Combobox(controls,textvariable=report_type,state="readonly",width=25,values=[
+            "خلاصه به تفکیک پروژه","خلاصه به تفکیک دسته‌بندی","گزارش ماهانه","هزینه‌های عمومی","ریز تمام هزینه‌ها"]).pack(side="right",padx=6)
+        self.label(controls,"از تاریخ",9,self.MUTED).pack(side="right",padx=4)
+        self.entry(controls,start_var,13).pack(side="right",padx=4,ipady=5)
+        self.label(controls,"تا تاریخ",9,self.MUTED).pack(side="right",padx=4)
+        self.entry(controls,end_var,13).pack(side="right",padx=4,ipady=5)
+        holder=tk.Frame(self.content,bg=self.BG); holder.pack(fill="both",expand=True,pady=12)
+        summary=tk.Label(self.content,text="",bg=self.BG,fg=self.GREEN,font=("Tahoma",12,"bold")); summary.pack(anchor="e",pady=6)
+        current_rows=[]
+        def generate():
+            nonlocal current_rows
+            for w in holder.winfo_children(): w.destroy()
+            where=[]; params=[]
+            if start_var.get().strip(): where.append("e.date>=?"); params.append(start_var.get().strip())
+            if end_var.get().strip(): where.append("e.date<=?"); params.append(end_var.get().strip())
+            clause=(" WHERE "+" AND ".join(where)) if where else ""
+            kind=report_type.get()
+            if kind=="خلاصه به تفکیک پروژه":
+                sql="SELECT COALESCE(p.name,'عمومی') AS label,COUNT(e.id) AS cnt,SUM(e.amount) AS total FROM expenses e LEFT JOIN projects p ON p.id=e.project_id"+clause+" GROUP BY e.project_id ORDER BY total DESC"
+                headers=("label","cnt","total"); titles=("پروژه","تعداد هزینه","مجموع (تومان)")
+            elif kind=="خلاصه به تفکیک دسته‌بندی":
+                sql="SELECT e.category AS label,COUNT(*) AS cnt,SUM(e.amount) AS total FROM expenses e"+clause+" GROUP BY e.category ORDER BY total DESC"
+                headers=("label","cnt","total"); titles=("دسته‌بندی","تعداد هزینه","مجموع (تومان)")
+            elif kind=="گزارش ماهانه":
+                sql="SELECT substr(e.date,1,7) AS label,COUNT(*) AS cnt,SUM(e.amount) AS total FROM expenses e"+clause+" GROUP BY substr(e.date,1,7) ORDER BY label"
+                headers=("label","cnt","total"); titles=("ماه (بر اساس متن تاریخ)","تعداد هزینه","مجموع (تومان)")
+            elif kind=="هزینه‌های عمومی":
+                extra=(" AND " if clause else " WHERE ")+"e.project_id IS NULL"
+                sql="SELECT e.date AS label,e.category AS cnt,e.amount AS total FROM expenses e"+clause+extra+" ORDER BY e.date DESC"
+                headers=("label","cnt","total"); titles=("تاریخ","دسته‌بندی","مبلغ (تومان)")
+            else:
+                sql="SELECT e.date AS label,COALESCE(p.name,'عمومی') AS cnt,e.amount AS total FROM expenses e LEFT JOIN projects p ON p.id=e.project_id"+clause+" ORDER BY e.date DESC"
+                headers=("label","cnt","total"); titles=("تاریخ","پروژه","مبلغ (تومان)")
+            current_rows=self.store.conn.execute(sql,params).fetchall()
+            tree=ttk.Treeview(holder,columns=headers,show="headings")
+            for col,title in zip(headers,titles): tree.heading(col,text=title); tree.column(col,anchor="center",width=260)
+            tree.pack(fill="both",expand=True)
+            for r in current_rows: tree.insert("","end",values=(r[headers[0]],r[headers[1]],money(r[headers[2]])))
+            total=sum(int(r[headers[2]] or 0) for r in current_rows)
+            summary.config(text=f"مجموع گزارش: {money(total)} تومان     |     تعداد ردیف: {len(current_rows)}")
+        def export_report():
+            if not current_rows: generate()
+            path=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV","*.csv")],initialfile="expense_report.csv")
+            if not path: return
+            with open(path,"w",newline="",encoding="utf-8-sig") as f:
+                w=csv.writer(f); w.writerow(["ستون اول","ستون دوم","مبلغ/مجموع تومان"])
+                for r in current_rows: w.writerow(list(r))
+            messagebox.showinfo("گزارش ذخیره شد","فایل CSV گزارش ذخیره شد.")
+        self.button(controls,"🔎 تهیه گزارش",generate,"accent").pack(side="right",padx=8)
+        self.button(controls,"📤 خروجی گزارش",export_report).pack(side="right",padx=4)
+        self.label(self.content,"برای محدود کردن گزارش، تاریخ شروع و پایان را با قالب YYYY/MM/DD وارد کنید.",9,self.MUTED).pack(anchor="e")
+        generate()
 
     def export_csv(self):
         path=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV","*.csv")],initialfile="expenses.csv")
