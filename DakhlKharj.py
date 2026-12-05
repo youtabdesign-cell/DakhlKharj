@@ -3,13 +3,13 @@
 DakhlKharj v1.0 - Portable project expense manager
 Run with Python 3.10+; build on Windows with build_windows.bat.
 """
-import os, sys, sqlite3, shutil, csv, subprocess, traceback
+import os, sys, sqlite3, shutil, csv, subprocess, traceback, json, hashlib, hmac, secrets
 from pathlib import Path
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_NAME = "دخل‌وخرج"
 
 def app_root():
@@ -20,12 +20,30 @@ ROOT = app_root()
 DATA_DIR = ROOT / "Data"
 BACKUP_DIR = DATA_DIR / "Backups"
 DB_PATH = DATA_DIR / "database.db"
+AUTH_PATH = DATA_DIR / "auth.json"
 DATA_DIR.mkdir(exist_ok=True)
 BACKUP_DIR.mkdir(exist_ok=True)
 
 def money(n):
     try: return f"{int(n):,}"
     except Exception: return str(n)
+
+
+def jalali_today():
+    g=datetime.now()
+    gy,gm,gd=g.year,g.month,g.day
+    gdm=[0,31,59,90,120,151,181,212,243,273,304,334]
+    gy2=gy+1 if gm>2 else gy
+    days=355666+365*gy+(gy2+3)//4-(gy2+99)//100+(gy2+399)//400+gd+gdm[gm-1]
+    jy=-1595+33*(days//12053); days%=12053
+    jy+=4*(days//1461); days%=1461
+    if days>365:
+        jy+=(days-1)//365; days=(days-1)%365
+    if days<186:
+        jm=1+days//31; jd=1+days%31
+    else:
+        jm=7+(days-186)//30; jd=1+(days-186)%30
+    return f"{jy:04d}/{jm:02d}/{jd:02d}"
 
 class Store:
     def __init__(self):
@@ -72,7 +90,7 @@ class Store:
             cur.execute("INSERT OR IGNORE INTO income_categories(name,created_at) VALUES(?,?)",
                         (name, datetime.now().isoformat(timespec="seconds")))
         cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','2')")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.2.0')")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.3.0')")
         self.conn.commit()
 
     def backup(self, label="auto"):
@@ -99,24 +117,76 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"دخل‌وخرج | نسخه {APP_VERSION}")
-        self.geometry("1280x820")
-        self.minsize(1060,700)
+        self.geometry("1440x900")
+        self.minsize(1120,720)
         self.configure(bg=self.BG)
         self.store=Store()
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.protocol("WM_DELETE_WINDOW",self.on_close)
         self.style=ttk.Style(self)
         try: self.style.theme_use("clam")
         except: pass
-        self.style.configure("Treeview", background=self.PANEL, foreground=self.FG,
-                             fieldbackground=self.PANEL, rowheight=36, borderwidth=0,
-                             font=("Tahoma",10))
-        self.style.configure("Treeview.Heading", background="#e5edf7", foreground="#243247",
-                             relief="flat", font=("Tahoma",10,"bold"), padding=9)
-        self.style.map("Treeview", background=[("selected","#dbeafe")], foreground=[("selected","#1e3a8a")])
-        self.style.configure("TCombobox", fieldbackground=self.PANEL2, background=self.PANEL2,
-                             foreground=self.FG, arrowcolor=self.FG, padding=6)
-        self.build()
-        self.refresh_all()
+        self.style.configure("Treeview",background=self.PANEL,foreground=self.FG,
+            fieldbackground=self.PANEL,rowheight=38,borderwidth=0,font=("Tahoma",10))
+        self.style.configure("Treeview.Heading",background="#e8eef8",foreground="#243247",
+            relief="flat",font=("Tahoma",10,"bold"),padding=10)
+        self.style.map("Treeview",background=[("selected","#dbeafe")],foreground=[("selected","#1e3a8a")])
+        self.style.configure("TCombobox",fieldbackground=self.PANEL2,background=self.PANEL2,
+            foreground=self.FG,arrowcolor=self.FG,padding=7)
+        self.withdraw()
+        self.after(120,self.show_login)
+
+    def show_login(self):
+        first_run=not AUTH_PATH.exists()
+        win=tk.Toplevel(self)
+        win.title("ورود امن به دخل‌وخرج")
+        win.configure(bg="#f3f6fb"); win.resizable(False,False); win.transient(self); win.grab_set()
+        w,h=440,(350 if first_run else 290)
+        x=(win.winfo_screenwidth()-w)//2; y=(win.winfo_screenheight()-h)//2
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        tk.Label(win,text="🔐",bg="#f3f6fb",fg="#1e3a8a",font=("Tahoma",28)).pack(pady=(18,2))
+        tk.Label(win,text=("ساخت رمز عبور مدیر" if first_run else "ورود به نرم‌افزار دخل‌وخرج"),
+                 bg="#f3f6fb",fg="#172554",font=("Tahoma",16,"bold")).pack(pady=(0,8))
+        tk.Label(win,text=("برای اولین ورود، یک رمز عبور تعیین کنید." if first_run else "برای ادامه، رمز عبور خود را وارد کنید."),
+                 bg="#f3f6fb",fg="#64748b",font=("Tahoma",9)).pack(pady=(0,14))
+        panel=tk.Frame(win,bg="white",padx=24,pady=18,highlightbackground="#dbe4ef",highlightthickness=1)
+        panel.pack(fill="x",padx=24)
+        tk.Label(panel,text="رمز عبور",bg="white",fg="#334155",font=("Tahoma",9,"bold")).pack(anchor="e")
+        password=tk.StringVar()
+        e=tk.Entry(panel,textvariable=password,show="●",justify="center",font=("Tahoma",13),relief="flat",
+                   bg="#f1f5f9",highlightthickness=1,highlightbackground="#cbd5e1")
+        e.pack(fill="x",pady=(6,12),ipady=8)
+        confirm=tk.StringVar()
+        if first_run:
+            tk.Label(panel,text="تکرار رمز عبور",bg="white",fg="#334155",font=("Tahoma",9,"bold")).pack(anchor="e")
+            ce=tk.Entry(panel,textvariable=confirm,show="●",justify="center",font=("Tahoma",13),relief="flat",
+                        bg="#f1f5f9",highlightthickness=1,highlightbackground="#cbd5e1")
+            ce.pack(fill="x",pady=(6,0),ipady=8)
+        def submit():
+            pw=password.get()
+            if first_run:
+                if len(pw)<6:
+                    messagebox.showwarning("رمز کوتاه","رمز عبور باید حداقل ۶ کاراکتر باشد.",parent=win); return
+                if pw!=confirm.get():
+                    messagebox.showerror("عدم تطابق","رمز عبور و تکرار آن یکسان نیست.",parent=win); return
+                salt=secrets.token_bytes(16)
+                digest=hashlib.pbkdf2_hmac("sha256",pw.encode("utf-8"),salt,310000)
+                AUTH_PATH.write_text(json.dumps({"salt":salt.hex(),"hash":digest.hex(),"iterations":310000}),encoding="utf-8")
+            else:
+                try:
+                    saved=json.loads(AUTH_PATH.read_text(encoding="utf-8"))
+                    actual=hashlib.pbkdf2_hmac("sha256",pw.encode("utf-8"),bytes.fromhex(saved["salt"]),int(saved.get("iterations",310000)))
+                    if not hmac.compare_digest(actual,bytes.fromhex(saved["hash"])):
+                        messagebox.showerror("رمز اشتباه","رمز عبور صحیح نیست.",parent=win)
+                        password.set(""); e.focus_set(); return
+                except Exception:
+                    messagebox.showerror("خطا","فایل تنظیمات رمز عبور قابل خواندن نیست.",parent=win); return
+            win.grab_release(); win.destroy(); self.deiconify(); self.build(); self.refresh_all()
+        tk.Button(win,text=("ثبت رمز و ورود" if first_run else "ورود به نرم‌افزار"),command=submit,
+                  bg="#2455d6",fg="white",activebackground="#1d4ed8",activeforeground="white",
+                  relief="flat",font=("Tahoma",10,"bold"),cursor="hand2",pady=10).pack(fill="x",padx=24,pady=16)
+        win.bind("<Return>",lambda e:submit())
+        win.protocol("WM_DELETE_WINDOW",self.destroy)
+        e.focus_set()
 
     def label(self,parent,text,size=10,color=None,bold=False):
         return tk.Label(parent,text=text,bg=parent.cget("bg"),fg=color or self.FG,
@@ -136,21 +206,32 @@ class App(tk.Tk):
                         highlightthickness=1,highlightbackground="#cbd5e1")
 
     def build(self):
-        top=tk.Frame(self,bg="#ffffff",height=82,highlightbackground="#dbe4ef",highlightthickness=1); top.pack(fill="x")
-        tk.Label(top,text="💼  دخل‌وخرج",bg="#ffffff",fg="#172554",
-                 font=("Tahoma",23,"bold")).pack(side="right",padx=24,pady=18)
-        tk.Label(top,text=f"مدیریت هوشمند هزینه پروژه‌ها  |  نسخه {APP_VERSION}",
-                 bg="#ffffff",fg=self.MUTED,font=("Tahoma",10)).pack(side="right",pady=29)
-        nav=tk.Frame(self,bg=self.BG); nav.pack(fill="x",padx=18,pady=(14,4))
-        for txt,cmd in [("🏠 داشبورد",self.show_dashboard),("➕ ثبت هزینه",self.show_add_expense),
-                        ("📋 هزینه‌ها",self.show_expenses),("💰 ثبت درآمد",self.show_add_income),
-                        ("📥 درآمدها",self.show_incomes),("👤 هزینه‌کنندگان",self.show_payers),
-                        ("🏗 پروژه‌ها",self.show_projects),("📊 گزارش‌ها",self.show_reports),
-                        ("💾 پشتیبان",self.backup_now)]:
-            self.button(nav,txt,cmd,"accent" if "داشبورد" in txt else "normal").pack(side="right",padx=4)
-        self.content=tk.Frame(self,bg=self.BG); self.content.pack(fill="both",expand=True,padx=20,pady=14)
-        self.status=tk.Label(self,text=f"اطلاعات در مسیر محلی Data ذخیره می‌شود: {DATA_DIR}",
-                             bg="#e8eef6",fg=self.MUTED,anchor="w",font=("Tahoma",8),padx=10,pady=7)
+        top=tk.Frame(self,bg="#14284b",height=78); top.pack(fill="x"); top.pack_propagate(False)
+        tk.Label(top,text="◈  نرم‌افزار حسابداری دخل‌وخرج",bg="#14284b",fg="white",
+                 font=("Tahoma",18,"bold")).pack(side="right",padx=24)
+        tk.Label(top,text=f"امروز: {jalali_today()}",bg="#14284b",fg="#dbeafe",
+                 font=("Tahoma",11,"bold")).pack(side="left",padx=24)
+        body=tk.Frame(self,bg=self.BG); body.pack(fill="both",expand=True)
+        sidebar=tk.Frame(body,bg="#14284b",width=218); sidebar.pack(side="right",fill="y"); sidebar.pack_propagate(False)
+        tk.Label(sidebar,text="دخل‌وخرج",bg="#14284b",fg="white",font=("Tahoma",20,"bold")).pack(pady=(24,3))
+        tk.Label(sidebar,text="مدیریت هوشمند مالی پروژه‌ها",bg="#14284b",fg="#b8c8e3",font=("Tahoma",9)).pack(pady=(0,22))
+        nav_items=[("⌂  داشبورد",self.show_dashboard),("＋  ثبت هزینه",self.show_add_expense),
+            ("▤  هزینه‌ها",self.show_expenses),("＋  ثبت درآمد",self.show_add_income),
+            ("▥  درآمدها",self.show_incomes),("♙  هزینه‌کنندگان",self.show_payers),
+            ("▰  پروژه‌ها",self.show_projects),("◷  گزارش‌ها",self.show_reports),
+            ("▣  پشتیبان‌گیری",self.backup_now)]
+        for txt,cmd in nav_items:
+            tk.Button(sidebar,text=txt,command=cmd,anchor="e",bg="#1b355f",fg="#f8fafc",
+                activebackground="#3159a4",activeforeground="white",relief="flat",bd=0,
+                font=("Tahoma",10,"bold"),padx=18,pady=12,cursor="hand2").pack(fill="x",padx=12,pady=4)
+        tk.Frame(sidebar,bg="#29446f",height=1).pack(fill="x",padx=15,pady=18)
+        tk.Label(sidebar,text=f"نسخه {APP_VERSION}",bg="#14284b",fg="#9fb2d2",font=("Tahoma",8)).pack(side="bottom",pady=14)
+        main=tk.Frame(body,bg=self.BG); main.pack(side="left",fill="both",expand=True)
+        pagebar=tk.Frame(main,bg="white",height=48,highlightbackground="#e2e8f0",highlightthickness=1); pagebar.pack(fill="x")
+        tk.Label(pagebar,text="مدیریت مالی و حسابداری",bg="white",fg="#334155",font=("Tahoma",10,"bold")).pack(side="right",padx=20,pady=13)
+        self.content=tk.Frame(main,bg=self.BG); self.content.pack(fill="both",expand=True,padx=22,pady=18)
+        self.status=tk.Label(main,text=f"ذخیره اطلاعات در پوشه Data  |  تاریخ امروز: {jalali_today()}",
+            bg="#e8eef6",fg=self.MUTED,anchor="w",font=("Tahoma",8),padx=12,pady=8)
         self.status.pack(fill="x",side="bottom")
 
     def clear(self):
@@ -172,19 +253,33 @@ class App(tk.Tk):
 
     def show_dashboard(self):
         self.clear()
-        self.label(self.content,"داشبورد مالی",18,bold=True).pack(anchor="e",pady=(0,16))
-        self.button(self.content,"➕ مدیریت دسته‌بندی‌های درآمد",self.show_income_categories).pack(anchor="e",pady=(0,8))
+        head=tk.Frame(self.content,bg=self.BG); head.pack(fill="x",pady=(0,14))
+        tk.Label(head,text="داشبورد مدیریتی",bg=self.BG,fg="#172554",font=("Tahoma",19,"bold")).pack(side="right")
+        tk.Label(head,text=f"امروز {jalali_today()}",bg=self.BG,fg=self.MUTED,font=("Tahoma",10)).pack(side="left",pady=8)
         total,projects,count,general=self.totals()
         income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes").fetchone()[0]
-        balance=income-total
         row=tk.Frame(self.content,bg=self.BG); row.pack(fill="x")
         for title,val,col in [("مجموع درآمدها",money(income)+" تومان",self.GREEN),
-                              ("مجموع هزینه‌ها",money(total)+" تومان",self.RED),
-                              ("مانده (درآمد منهای هزینه)",money(balance)+" تومان",self.ACCENT),
-                              ("تعداد پروژه‌ها",str(projects),self.FG)]:
-            self.card(row,title,val,col).pack(side="right",fill="x",expand=True,padx=5)
-        self.label(self.content,"آخرین هزینه‌های ثبت‌شده",13,bold=True).pack(anchor="e",pady=(28,10))
-        self.expense_table(self.content,limit=10)
+            ("مجموع هزینه‌ها",money(total)+" تومان",self.RED),("تعداد پروژه‌ها",str(projects),self.ACCENT),
+            ("تعداد ثبت هزینه",str(count),self.FG)]:
+            self.card(row,title,val,col).pack(side="right",fill="x",expand=True,padx=6)
+        panels=tk.Frame(self.content,bg=self.BG); panels.pack(fill="both",expand=True,pady=(20,0))
+        left=tk.Frame(panels,bg=self.PANEL,padx=18,pady=16,highlightbackground="#e2e8f0",highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=(0,8))
+        right=tk.Frame(panels,bg=self.PANEL,padx=18,pady=16,highlightbackground="#e2e8f0",highlightthickness=1)
+        right.pack(side="right",fill="both",expand=True,padx=(8,0))
+        self.label(left,"آخرین هزینه‌های ثبت‌شده",13,bold=True).pack(anchor="e",pady=(0,12))
+        self.expense_table(left,limit=8)
+        self.label(right,"آخرین درآمدهای ثبت‌شده",13,bold=True).pack(anchor="e",pady=(0,12))
+        rows=self.store.conn.execute("""SELECT i.date,COALESCE(p.name,'عمومی') project,
+            COALESCE(c.name,'بدون دسته') category,i.description,i.amount FROM incomes i
+            LEFT JOIN projects p ON p.id=i.project_id LEFT JOIN income_categories c ON c.id=i.category_id
+            ORDER BY i.id DESC LIMIT 8""").fetchall()
+        tree=ttk.Treeview(right,columns=("date","project","category","amount"),show="headings",height=8)
+        for c,h in zip(("date","project","category","amount"),("تاریخ","پروژه","دسته‌بندی","مبلغ")):
+            tree.heading(c,text=h); tree.column(c,anchor="center",width=125)
+        tree.pack(fill="both",expand=True)
+        for r in rows: tree.insert("","end",values=(r["date"],r["project"],r["category"],money(r["amount"])))
 
     def expense_table(self,parent,rows=None,limit=None):
         cols=("date","project","payer","category","description","amount")
@@ -299,18 +394,28 @@ class App(tk.Tk):
         self.button(form,"افزودن هزینه‌کننده",add,"green").pack(anchor="e",pady=8)
         load()
 
-    def show_add_income(self):
+    def show_add_income(self, income_id=None):
         self.clear()
-        self.label(self.content,"💰 ثبت درآمد جدید",18,bold=True).pack(anchor="e",pady=(0,16))
-        form=tk.Frame(self.content,bg=self.PANEL,padx=24,pady=22); form.pack(anchor="e",fill="x")
+        editing=income_id is not None
+        self.label(self.content,("✎ اصلاح درآمد انتخاب‌شده" if editing else "💰 ثبت درآمد جدید"),18,bold=True).pack(anchor="e",pady=(0,16))
+        form=tk.Frame(self.content,bg=self.PANEL,padx=24,pady=22,highlightbackground="#e2e8f0",highlightthickness=1)
+        form.pack(anchor="e",fill="x")
+        existing=self.store.conn.execute("SELECT * FROM incomes WHERE id=?",(income_id,)).fetchone() if editing else None
+        if editing and not existing:
+            messagebox.showerror("یافت نشد","رکورد درآمد پیدا نشد."); self.show_incomes(); return
         projects=self.store.conn.execute("SELECT id,name FROM projects ORDER BY name").fetchall()
         project_map={"بدون پروژه":None}
         for p in projects: project_map[p["name"]]=p["id"]
         cats=self.store.conn.execute("SELECT id,name FROM income_categories ORDER BY name").fetchall()
         cat_map={"بدون دسته‌بندی":None}
         for c in cats: cat_map[c["name"]]=c["id"]
-        project_var=tk.StringVar(value="بدون پروژه"); cat_var=tk.StringVar(value=next(iter(cat_map)))
-        amount=tk.StringVar(); date=tk.StringVar(value=datetime.now().strftime("%Y/%m/%d")); desc=tk.StringVar()
+        def pick(mapping,value,default):
+            return next((name for name,v in mapping.items() if v==value),default)
+        project_var=tk.StringVar(value=pick(project_map,existing["project_id"] if existing else None,"بدون پروژه"))
+        cat_var=tk.StringVar(value=pick(cat_map,existing["category_id"] if existing else None,"بدون دسته‌بندی"))
+        amount=tk.StringVar(value=money(existing["amount"]) if existing else "")
+        date=tk.StringVar(value=existing["date"] if existing else datetime.now().strftime("%Y/%m/%d"))
+        desc=tk.StringVar(value=existing["description"] if existing else "")
         self.form_field(form,"پروژه",ttk.Combobox(form,textvariable=project_var,values=list(project_map),state="readonly",width=38))
         self.form_field(form,"دسته‌بندی درآمد",ttk.Combobox(form,textvariable=cat_var,values=list(cat_map),state="readonly",width=38))
         amount_entry=self.entry(form,amount,38); amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount))
@@ -322,13 +427,17 @@ class App(tk.Tk):
                 a=int(amount.get().replace("/","").replace(",","").replace("٬","").strip())
                 if a<=0 or not date.get().strip(): raise ValueError
                 self.store.backup()
-                self.store.conn.execute("""INSERT INTO incomes(project_id,category_id,amount,date,description,created_at)
-                    VALUES(?,?,?,?,?,?)""",(project_map[project_var.get()],cat_map[cat_var.get()],a,date.get().strip(),
-                    desc.get().strip(),datetime.now().isoformat(timespec="seconds")))
-                self.store.conn.commit(); messagebox.showinfo("ثبت شد","درآمد با موفقیت ثبت شد."); self.show_incomes()
+                if editing:
+                    self.store.conn.execute("UPDATE incomes SET project_id=?,category_id=?,amount=?,date=?,description=? WHERE id=?",
+                        (project_map[project_var.get()],cat_map[cat_var.get()],a,date.get().strip(),desc.get().strip(),income_id))
+                else:
+                    self.store.conn.execute("""INSERT INTO incomes(project_id,category_id,amount,date,description,created_at)
+                        VALUES(?,?,?,?,?,?)""",(project_map[project_var.get()],cat_map[cat_var.get()],a,date.get().strip(),
+                        desc.get().strip(),datetime.now().isoformat(timespec="seconds")))
+                self.store.conn.commit(); messagebox.showinfo("ذخیره شد","اطلاعات درآمد ذخیره شد."); self.show_incomes()
             except ValueError: messagebox.showerror("ورودی نامعتبر","مبلغ باید عدد صحیح بزرگ‌تر از صفر و تاریخ الزامی است.")
             except Exception as exc: messagebox.showerror("خطا",str(exc))
-        self.button(form,"ثبت درآمد",save,"green").pack(anchor="e",pady=18)
+        self.button(form,("ذخیره اصلاحات" if editing else "ثبت درآمد"),save,"green").pack(anchor="e",pady=18)
         self.button(form,"مدیریت دسته‌بندی‌های درآمد",self.show_income_categories).pack(anchor="e")
 
     def show_income_categories(self):
@@ -395,13 +504,20 @@ class App(tk.Tk):
             for r in rows: tree.insert("","end",iid=str(r["id"]),values=(r["date"],r["project"],r["category"],r["description"],money(r["amount"])))
             total=sum(r["amount"] for r in rows)
             self.label(holder,f"مجموع درآمدهای فهرست: {money(total)} تومان",11,self.GREEN,bold=True).pack(anchor="e",pady=8)
+            def edit():
+                sel=tree.selection()
+                if not sel:
+                    messagebox.showwarning("انتخاب درآمد","ابتدا یک درآمد را انتخاب کنید."); return
+                self.show_add_income(int(sel[0]))
             def delete():
                 sel=tree.selection()
                 if not sel: return
                 if messagebox.askyesno("حذف درآمد","درآمد انتخاب‌شده حذف شود؟"):
                     self.store.backup(); self.store.conn.execute("DELETE FROM incomes WHERE id=?",(int(sel[0]),))
                     self.store.conn.commit(); load()
-            self.button(holder,"حذف درآمد انتخاب‌شده",delete,"red").pack(anchor="e",pady=5)
+            tree.bind("<Double-1>",lambda e:edit())
+            self.button(holder,"✎ اصلاح درآمد انتخاب‌شده",edit,"accent").pack(anchor="e",pady=(8,4))
+            self.button(holder,"حذف درآمد انتخاب‌شده",delete,"red").pack(anchor="e",pady=4)
         self.button(bar,"اعمال فیلتر",load,"accent").pack(side="right",padx=5)
         self.button(bar,"مدیریت دسته‌بندی‌ها",self.show_income_categories).pack(side="right",padx=5)
         load()
@@ -647,11 +763,61 @@ class App(tk.Tk):
                 w=csv.writer(f); w.writerow(current_headers)
                 for r in current_rows: w.writerow(list(r))
             messagebox.showinfo("گزارش ذخیره شد","فایل CSV گزارش ذخیره شد.")
+        def export_pdf():
+            generate()
+            self.export_pdf_report(current_headers,current_rows,"گزارش مالی دخل‌وخرج")
         self.button(controls,"🔎 تهیه گزارش",generate,"accent").pack(side="right",padx=5)
+        self.button(controls,"📄 خروجی PDF",export_pdf,"green").pack(side="right",padx=5)
         self.button(controls,"📤 خروجی CSV",export_report).pack(side="right",padx=5)
         self.label(self.content,"تاریخ‌ها را با قالب YYYY/MM/DD وارد کنید؛ فیلترها را می‌توانید ترکیبی استفاده کنید.",9,self.MUTED).pack(anchor="e")
         generate()
 
+
+    def export_pdf_report(self, headers, rows, title="گزارش مالی"):
+        path=filedialog.asksaveasfilename(defaultextension=".pdf",filetypes=[("PDF","*.pdf")],
+                                          initialfile="DakhlKharj_Report.pdf")
+        if not path: return
+        try:
+            from reportlab.lib import colors
+            from reportlab.lib.pagesizes import A4, landscape
+            from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+            from reportlab.lib.enums import TA_RIGHT, TA_CENTER
+            from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+            from reportlab.pdfbase import pdfmetrics
+            from reportlab.pdfbase.ttfonts import TTFont
+            import arabic_reshaper
+            from bidi.algorithm import get_display
+            winfonts=Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts"
+            candidates=[winfonts/"tahoma.ttf",winfonts/"arial.ttf",
+                        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")]
+            font=next((f for f in candidates if f.exists()),None)
+            if font is None: raise RuntimeError("فونت فارسی Tahoma یا Arial پیدا نشد.")
+            if "PersianFont" not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont("PersianFont",str(font)))
+            def rtl(v): return get_display(arabic_reshaper.reshape(str(v if v is not None else "")))
+            doc=SimpleDocTemplate(path,pagesize=landscape(A4),rightMargin=28,leftMargin=28,topMargin=30,bottomMargin=28)
+            styles=getSampleStyleSheet()
+            title_style=ParagraphStyle("PersianTitle",parent=styles["Title"],fontName="PersianFont",fontSize=16,
+                leading=24,alignment=TA_CENTER,textColor=colors.HexColor("#172554"))
+            cell_style=ParagraphStyle("PersianCell",parent=styles["Normal"],fontName="PersianFont",fontSize=8,
+                leading=12,alignment=TA_RIGHT)
+            story=[Paragraph(rtl(title),title_style),Spacer(1,12),
+                   Paragraph(rtl("تاریخ تهیه گزارش: "+jalali_today()),cell_style),Spacer(1,10)]
+            data=[[Paragraph(rtl(h),cell_style) for h in headers]]
+            for row in rows: data.append([Paragraph(rtl(v),cell_style) for v in list(row)])
+            widths=[(landscape(A4)[0]-56)/max(1,len(headers))]*len(headers)
+            table=Table(data,colWidths=widths,repeatRows=1,hAlign="RIGHT")
+            table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1e3a8a")),
+                ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.35,colors.HexColor("#d7dfeb")),
+                ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f1f5f9")]),
+                ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("LEFTPADDING",(0,0),(-1,-1),7),
+                ("RIGHTPADDING",(0,0),(-1,-1),7),("TOPPADDING",(0,0),(-1,-1),7),
+                ("BOTTOMPADDING",(0,0),(-1,-1),7)]))
+            story.append(table); doc.build(story)
+            messagebox.showinfo("خروجی PDF","گزارش PDF با موفقیت ذخیره شد.")
+        except ImportError:
+            messagebox.showerror("کتابخانه لازم","برای PDF باید reportlab، arabic-reshaper و python-bidi نصب باشند.")
+        except Exception as exc: messagebox.showerror("خطا در PDF",str(exc))
 
     def export_csv(self):
         path=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV","*.csv")],initialfile="expenses.csv")
