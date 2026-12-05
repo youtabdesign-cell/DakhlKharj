@@ -132,8 +132,10 @@ class App(tk.Tk):
         self.style.map("Treeview",background=[("selected","#dbeafe")],foreground=[("selected","#1e3a8a")])
         self.style.configure("TCombobox",fieldbackground=self.PANEL2,background=self.PANEL2,
             foreground=self.FG,arrowcolor=self.FG,padding=7)
-        self.withdraw()
-        self.after(120,self.show_login)
+        # Keep the Tk root mapped while the modal login Toplevel is created.
+        # A withdrawn transient parent can cause the login window to remain hidden
+        # on some Windows/PyInstaller combinations.
+        self.after(300,self.show_login)
 
     def show_login(self):
         first_run=not AUTH_PATH.exists()
