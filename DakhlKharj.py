@@ -9,7 +9,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 APP_NAME = "دخل‌وخرج"
 
 def app_root():
@@ -100,10 +100,26 @@ class Store:
             reference TEXT DEFAULT '',
             description TEXT DEFAULT '',
             created_at TEXT NOT NULL)""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS counterparties (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL)""")
+        payment_columns = {r["name"] for r in cur.execute("PRAGMA table_info(payment_receipts)").fetchall()}
+        if "counterparty_id" not in payment_columns:
+            cur.execute("ALTER TABLE payment_receipts ADD COLUMN counterparty_id INTEGER REFERENCES counterparties(id) ON DELETE SET NULL")
+        # Import names already used as free-text recipients so old records remain selectable.
+        old_recipients = cur.execute("SELECT DISTINCT TRIM(recipient) name FROM payment_receipts WHERE TRIM(recipient)<>''").fetchall()
+        for old in old_recipients:
+            cur.execute("INSERT OR IGNORE INTO counterparties(name,created_at) VALUES(?,?)",
+                        (old["name"], datetime.now().isoformat(timespec="seconds")))
+        cur.execute("""UPDATE payment_receipts SET counterparty_id=(
+            SELECT id FROM counterparties WHERE counterparties.name=TRIM(payment_receipts.recipient)
+            ) WHERE counterparty_id IS NULL AND TRIM(recipient)<>''""")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_date ON payment_receipts(date)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_payer ON payment_receipts(payer_id)")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','3')")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.5.0')")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_counterparty ON payment_receipts(counterparty_id)")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','4')")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.6.0')")
         self.conn.commit()
 
     def backup(self, label="auto"):
@@ -130,8 +146,11 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"دخل‌وخرج | نسخه {APP_VERSION}")
-        self.geometry("1440x900")
-        self.minsize(1120,720)
+        screen_w=self.winfo_screenwidth();screen_h=self.winfo_screenheight()
+        win_w=max(560,min(1440,int(screen_w*0.90)))
+        win_h=max(420,min(900,int(screen_h*0.85)))
+        self.geometry(f"{win_w}x{win_h}+{max(0,(screen_w-win_w)//2)}+{max(0,(screen_h-win_h)//2)}")
+        self.minsize(min(760,win_w),min(520,win_h))
         self.configure(bg=self.BG)
         self.store=Store()
         self.protocol("WM_DELETE_WINDOW",self.on_close)
@@ -225,7 +244,7 @@ class App(tk.Tk):
                         highlightthickness=1,highlightbackground="#cbd5e1")
 
     def build(self):
-        # Modern light workspace: strong header, clear navigation and generous spacing.
+        # Responsive workspace: both navigation and page content can scroll in smaller windows.
         self.configure(bg="#f4f7fc")
         top=tk.Frame(self,bg="#10264a",height=82); top.pack(fill="x"); top.pack_propagate(False)
         brand=tk.Frame(top,bg="#10264a"); brand.pack(side="right",padx=28,pady=13)
@@ -236,37 +255,59 @@ class App(tk.Tk):
         tk.Label(top,text=f"امروز  {jalali_today()}   |   نسخه {APP_VERSION}",bg="#10264a",fg="#dce7f8",
                  font=("Tahoma",10,"bold")).pack(side="left",padx=28,pady=28)
         body=tk.Frame(self,bg=self.BG); body.pack(fill="both",expand=True)
-        sidebar=tk.Frame(body,bg="#142b50",width=236); sidebar.pack(side="right",fill="y"); sidebar.pack_propagate(False)
+        sidebar=tk.Frame(body,bg="#142b50",width=218); sidebar.pack(side="right",fill="y"); sidebar.pack_propagate(False)
         tk.Label(sidebar,text="منوی اصلی",bg="#142b50",fg="#9fb5d6",
-                 font=("Tahoma",9,"bold")).pack(anchor="e",padx=22,pady=(25,10))
+                 font=("Tahoma",9,"bold")).pack(anchor="e",padx=22,pady=(18,7))
+        nav_area=tk.Frame(sidebar,bg="#142b50"); nav_area.pack(fill="both",expand=True)
+        nav_canvas=tk.Canvas(nav_area,bg="#142b50",highlightthickness=0)
+        nav_canvas.pack(fill="both",expand=True)
+        nav_inner=tk.Frame(nav_canvas,bg="#142b50")
+        nav_window=nav_canvas.create_window((0,0),window=nav_inner,anchor="nw")
+        nav_inner.bind("<Configure>",lambda e:nav_canvas.configure(scrollregion=nav_canvas.bbox("all")))
+        nav_canvas.bind("<Configure>",lambda e:nav_canvas.itemconfigure(nav_window,width=e.width))
         nav_items=[("⌂   داشبورد",self.show_dashboard),("＋   ثبت هزینه",self.show_add_expense),
             ("▤   فهرست هزینه‌ها",self.show_expenses),("＋   ثبت درآمد",self.show_add_income),
             ("▥   فهرست درآمدها",self.show_incomes),("♙   هزینه‌کنندگان",self.show_payers),
-            ("▰   مدیریت پروژه‌ها",self.show_projects),("⇄   پرداخت و دریافت",self.show_payment_receipts),
-            ("◷   گزارش‌های مالی",self.show_reports),("▣   پشتیبان‌گیری",self.backup_now)]
-        for idx,(txt,cmd) in enumerate(nav_items):
-            b=tk.Button(sidebar,text=txt,command=cmd,anchor="e",bg="#1b365f",fg="#f8fafc",
+            ("♧   طرف حساب‌ها",self.show_counterparties),("▰   مدیریت پروژه‌ها",self.show_projects),
+            ("⇄   پرداخت و دریافت",self.show_payment_receipts),("◷   گزارش‌های مالی",self.show_reports),
+            ("▣   پشتیبان‌گیری",self.backup_now)]
+        for txt,cmd in nav_items:
+            b=tk.Button(nav_inner,text=txt,command=cmd,anchor="e",bg="#1b365f",fg="#f8fafc",
                 activebackground="#315b91",activeforeground="white",relief="flat",bd=0,
-                font=("Tahoma",10,"bold"),padx=18,pady=13,cursor="hand2",highlightthickness=0)
-            b.pack(fill="x",padx=12,pady=4)
+                font=("Tahoma",10,"bold"),padx=18,pady=9,cursor="hand2",highlightthickness=0)
+            b.pack(fill="x",padx=10,pady=3)
             b.bind("<Enter>",lambda e,w=b: w.configure(bg="#294a78"))
             b.bind("<Leave>",lambda e,w=b: w.configure(bg="#1b365f"))
-        tk.Frame(sidebar,bg="#304b70",height=1).pack(fill="x",padx=18,pady=18)
+        nav_canvas.bind("<MouseWheel>",lambda e:nav_canvas.yview_scroll(int(-e.delta/120),"units"))
         tk.Label(sidebar,text="اطلاعات شما در پوشه Data\nذخیره می‌شود و مستقل از برنامه است.",
                  bg="#142b50",fg="#a9bbd5",justify="right",font=("Tahoma",8),
-                 wraplength=190).pack(side="bottom",anchor="e",padx=18,pady=(0,22))
+                 wraplength=190).pack(side="bottom",anchor="e",padx=18,pady=(5,12))
         main=tk.Frame(body,bg=self.BG); main.pack(side="left",fill="both",expand=True)
         pagebar=tk.Frame(main,bg="#ffffff",height=48,highlightbackground="#e3eaf3",highlightthickness=1)
         pagebar.pack(fill="x")
         tk.Label(pagebar,text="فضای کاری  /  مدیریت مالی",bg="white",fg="#52627a",
                  font=("Tahoma",9,"bold")).pack(side="right",padx=24,pady=14)
-        self.content=tk.Frame(main,bg=self.BG); self.content.pack(fill="both",expand=True,padx=26,pady=22)
+        work=tk.Frame(main,bg=self.BG); work.pack(fill="both",expand=True)
+        self.content_canvas=tk.Canvas(work,bg=self.BG,highlightthickness=0)
+        content_scroll=ttk.Scrollbar(work,orient="vertical",command=self.content_canvas.yview)
+        self.content_canvas.configure(yscrollcommand=content_scroll.set)
+        content_scroll.pack(side="right",fill="y")
+        self.content_canvas.pack(side="left",fill="both",expand=True)
+        self.content=tk.Frame(self.content_canvas,bg=self.BG)
+        self._content_window=self.content_canvas.create_window((24,18),window=self.content,anchor="nw")
+        self.content.bind("<Configure>",lambda e:self.content_canvas.configure(scrollregion=self.content_canvas.bbox("all")))
+        self.content_canvas.bind("<Configure>",lambda e:self.content_canvas.itemconfigure(self._content_window,width=max(1,e.width-48)))
+        self.content_canvas.bind("<MouseWheel>",lambda e:self.content_canvas.yview_scroll(int(-e.delta/120),"units"))
+        self.content.bind("<Enter>",lambda e:self.content_canvas.bind_all("<MouseWheel>",lambda ev:self.content_canvas.yview_scroll(int(-ev.delta/120),"units")))
+        self.content.bind("<Leave>",lambda e:self.content_canvas.unbind_all("<MouseWheel>"))
         self.status=tk.Label(main,text=f"●  آماده به کار     |     ذخیره اطلاعات در پوشه Data     |     {jalali_today()}",
             bg="#eaf0f7",fg="#64748b",anchor="w",font=("Tahoma",8),padx=16,pady=9)
         self.status.pack(fill="x",side="bottom")
 
     def clear(self):
         for w in self.content.winfo_children(): w.destroy()
+        if hasattr(self, "content_canvas"):
+            self.content_canvas.yview_moveto(0)
 
     def card(self,parent,title,value,color=None,icon="●",hint=""):
         accent=color or self.ACCENT
@@ -294,7 +335,6 @@ class App(tk.Tk):
         self.clear()
         total,projects,count,general=self.totals()
         income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes").fetchone()[0]
-        net=income-total
         # Welcome banner
         hero=tk.Frame(self.content,bg="#1d4274",padx=24,pady=18)
         hero.pack(fill="x",pady=(0,18))
@@ -309,7 +349,6 @@ class App(tk.Tk):
         metrics=tk.Frame(self.content,bg=self.BG); metrics.pack(fill="x",pady=(0,18))
         metric_data=[("مجموع درآمدها",money(income)+" تومان",self.GREEN,"↗","ثبت‌شده تا امروز"),
             ("مجموع هزینه‌ها",money(total)+" تومان",self.RED,"↘","ثبت‌شده تا امروز"),
-            ("مانده درآمد منهای هزینه",money(net)+" تومان",("#059669" if net>=0 else "#dc2626"),"◈","بدون احتساب پرداخت و دریافت مستقل"),
             ("پروژه‌های فعال",str(projects),self.ACCENT,"▰",f"{count:,} مورد هزینه ثبت شده")]
         for title,val,col,ico,hint in metric_data:
             self.card(metrics,title,val,col,ico,hint).pack(side="right",fill="both",expand=True,padx=5)
@@ -587,159 +626,198 @@ class App(tk.Tk):
         load()
 
 
+    def show_counterparties(self):
+        """Manage the shared طرف حساب list, kept independent from expense payers."""
+        self.clear()
+        self.label(self.content,"♧ مدیریت طرف حساب‌ها",18,bold=True).pack(anchor="e",pady=(0,14))
+        self.label(self.content,"این فهرست مستقل از هزینه‌کنندگان است و برای انتخاب طرف حساب در پرداخت و دریافت استفاده می‌شود.",
+                   9,self.MUTED).pack(anchor="e",pady=(0,12))
+        form=tk.Frame(self.content,bg=self.PANEL,padx=18,pady=16); form.pack(fill="x")
+        name=tk.StringVar()
+        self.form_field(form,"نام طرف حساب",self.entry(form,name,42))
+        holder=tk.Frame(self.content,bg=self.BG); holder.pack(fill="both",expand=True,pady=12)
+        def load():
+            for w in holder.winfo_children(): w.destroy()
+            tree=ttk.Treeview(holder,columns=("name","count","total"),show="headings")
+            for c,h in zip(("name","count","total"),("نام طرف حساب","تعداد پرداخت و دریافت","جمع مبالغ (تومان)")):
+                tree.heading(c,text=h); tree.column(c,anchor="center",width=230)
+            tree.pack(fill="both",expand=True)
+            rows=self.store.conn.execute("""SELECT c.id,c.name,COUNT(t.id) count,COALESCE(SUM(t.amount),0) total
+                FROM counterparties c LEFT JOIN payment_receipts t ON t.counterparty_id=c.id
+                GROUP BY c.id ORDER BY c.name""").fetchall()
+            for r in rows:
+                tree.insert("","end",iid=str(r["id"]),values=(r["name"],r["count"],money(r["total"])))
+            def rename():
+                sel=tree.selection()
+                if not sel: messagebox.showinfo("انتخاب طرف حساب","ابتدا یک طرف حساب را انتخاب کنید."); return
+                row=self.store.conn.execute("SELECT * FROM counterparties WHERE id=?",(int(sel[0]),)).fetchone()
+                if not row:return
+                win=tk.Toplevel(self); win.title("اصلاح طرف حساب"); win.geometry("420x220"); win.configure(bg=self.BG); win.transient(self); win.grab_set()
+                var=tk.StringVar(value=row["name"])
+                self.label(win,"نام جدید طرف حساب",11,bold=True).pack(anchor="e",padx=20,pady=(20,8))
+                self.entry(win,var,38).pack(anchor="e",padx=20,ipady=6)
+                def save():
+                    new_name=var.get().strip()
+                    if not new_name: messagebox.showwarning("نام خالی","نام طرف حساب را وارد کنید.",parent=win); return
+                    try:
+                        self.store.backup()
+                        self.store.conn.execute("UPDATE counterparties SET name=? WHERE id=?",(new_name,int(sel[0])))
+                        self.store.conn.execute("UPDATE payment_receipts SET recipient=? WHERE counterparty_id=?",(new_name,int(sel[0])))
+                        self.store.conn.commit(); win.destroy(); load()
+                    except sqlite3.IntegrityError: messagebox.showerror("نام تکراری","این طرف حساب قبلاً ثبت شده است.",parent=win)
+                self.button(win,"ذخیره تغییرات",save,"green").pack(anchor="e",padx=20,pady=14)
+            def delete():
+                sel=tree.selection()
+                if not sel: messagebox.showinfo("انتخاب طرف حساب","ابتدا یک طرف حساب را انتخاب کنید."); return
+                if messagebox.askyesno("حذف طرف حساب","طرف حساب حذف شود؟ نام ثبت‌شده در سوابق قبلی حفظ می‌شود."):
+                    self.store.backup()
+                    self.store.conn.execute("DELETE FROM counterparties WHERE id=?",(int(sel[0]),))
+                    self.store.conn.commit(); load()
+            actions=tk.Frame(holder,bg=self.BG); actions.pack(fill="x",pady=8)
+            self.button(actions,"✎ اصلاح نام انتخاب‌شده",rename,"accent").pack(side="right",padx=4)
+            self.button(actions,"حذف طرف حساب انتخاب‌شده",delete,"red").pack(side="right",padx=4)
+        def add():
+            n=name.get().strip()
+            if not n: messagebox.showwarning("نام خالی","نام طرف حساب را وارد کنید."); return
+            try:
+                self.store.backup()
+                self.store.conn.execute("INSERT INTO counterparties(name,created_at) VALUES(?,?)",
+                    (n,datetime.now().isoformat(timespec="seconds")))
+                self.store.conn.commit(); name.set(""); load()
+            except sqlite3.IntegrityError: messagebox.showerror("نام تکراری","این طرف حساب قبلاً ثبت شده است.")
+        self.button(form,"＋ افزودن طرف حساب",add,"green").pack(anchor="e",pady=8)
+        load()
+
     def show_payment_receipts(self):
         """Independent cash-transfer ledger; never included in income/expense totals."""
         self.clear()
         self.label(self.content,"⇄  ثبت و پیگیری پرداخت و دریافت",18,bold=True).pack(anchor="e",pady=(0,12))
-        self.label(self.content,"این بخش مستقل از ماژول‌های هزینه و درآمد است و در جمع‌های مالی آن‌ها محاسبه نمی‌شود.",
+        self.label(self.content,"این بخش مستقل از ماژول‌های هزینه و درآمد است و در جمع‌های آن‌ها محاسبه نمی‌شود.",
                    9,self.MUTED).pack(anchor="e",pady=(0,12))
-
-        filters=tk.Frame(self.content,bg=self.PANEL,padx=12,pady=12)
-        filters.pack(fill="x",pady=(0,12))
-        op_var=tk.StringVar(value="همه موارد")
-        payer_var=tk.StringVar(value="همه پرداخت‌کنندگان")
-        query_var=tk.StringVar()
+        filters=tk.Frame(self.content,bg=self.PANEL,padx=12,pady=12); filters.pack(fill="x",pady=(0,12))
+        op_var=tk.StringVar(value="همه موارد"); payer_var=tk.StringVar(value="همه پرداخت‌کنندگان")
+        counterparty_var=tk.StringVar(value="همه طرف حساب‌ها"); query_var=tk.StringVar()
         payers=self.store.conn.execute("SELECT id,name FROM payers ORDER BY name").fetchall()
         payer_map={"همه پرداخت‌کنندگان":None}
-        for person in payers:
-            payer_map[person["name"]]=person["id"]
-        ttk.Combobox(filters,textvariable=op_var,values=["همه موارد","پرداخت","دریافت"],
-                     state="readonly",width=14).pack(side="right",padx=4)
-        ttk.Combobox(filters,textvariable=payer_var,values=list(payer_map),
-                     state="readonly",width=20).pack(side="right",padx=4)
-        self.entry(filters,query_var,25).pack(side="right",padx=4,ipady=5)
+        for person in payers:payer_map[person["name"]]=person["id"]
+        counterparties=self.store.conn.execute("SELECT id,name FROM counterparties ORDER BY name").fetchall()
+        counterparty_map={"همه طرف حساب‌ها":None}
+        for cp in counterparties:counterparty_map[cp["name"]]=cp["id"]
+        ttk.Combobox(filters,textvariable=op_var,values=["همه موارد","پرداخت","دریافت"],state="readonly",width=13).pack(side="right",padx=4)
+        ttk.Combobox(filters,textvariable=payer_var,values=list(payer_map),state="readonly",width=17).pack(side="right",padx=4)
+        ttk.Combobox(filters,textvariable=counterparty_var,values=list(counterparty_map),state="readonly",width=17).pack(side="right",padx=4)
+        self.entry(filters,query_var,20).pack(side="right",padx=4,ipady=5)
         self.label(filters,"جست‌وجو",9,self.MUTED).pack(side="right",padx=4)
-
-        summary=tk.Frame(self.content,bg=self.BG)
-        summary.pack(fill="x",pady=(0,10))
-        table_holder=tk.Frame(self.content,bg=self.BG)
-        table_holder.pack(fill="both",expand=True)
-        actions=tk.Frame(self.content,bg=self.BG)
-        actions.pack(fill="x",pady=8)
+        summary=tk.Frame(self.content,bg=self.BG); summary.pack(fill="x",pady=(0,10))
+        table_holder=tk.Frame(self.content,bg=self.BG); table_holder.pack(fill="both",expand=True)
+        actions=tk.Frame(self.content,bg=self.BG); actions.pack(fill="x",pady=8)
         tree_ref={"tree":None}
-
         def refresh():
-            for w in table_holder.winfo_children():
-                w.destroy()
-            sql="""SELECT t.*,COALESCE(py.name,'—') payer_name
+            for w in table_holder.winfo_children():w.destroy()
+            sql="""SELECT t.*,COALESCE(py.name,'—') payer_name,
+                   COALESCE(cp.name,t.recipient) counterparty_name
                    FROM payment_receipts t LEFT JOIN payers py ON py.id=t.payer_id
-                   WHERE 1=1"""
+                   LEFT JOIN counterparties cp ON cp.id=t.counterparty_id WHERE 1=1"""
             args=[]
-            if op_var.get()!="همه موارد":
-                sql+=" AND t.operation_type=?"; args.append(op_var.get())
-            if payer_var.get()!="همه پرداخت‌کنندگان":
-                sql+=" AND t.payer_id=?"; args.append(payer_map[payer_var.get()])
+            if op_var.get()!="همه موارد":sql+=" AND t.operation_type=?";args.append(op_var.get())
+            if payer_var.get()!="همه پرداخت‌کنندگان":sql+=" AND t.payer_id=?";args.append(payer_map[payer_var.get()])
+            if counterparty_var.get()!="همه طرف حساب‌ها":sql+=" AND t.counterparty_id=?";args.append(counterparty_map[counterparty_var.get()])
             term=query_var.get().strip()
             if term:
-                sql+=" AND (t.recipient LIKE ? OR t.reference LIKE ? OR t.description LIKE ? OR t.date LIKE ? OR py.name LIKE ?)"
-                args.extend([f"%{term}%"]*5)
+                sql+=" AND (t.recipient LIKE ? OR t.reference LIKE ? OR t.description LIKE ? OR t.date LIKE ? OR py.name LIKE ? OR cp.name LIKE ?)"
+                args.extend([f"%{term}%"]*6)
             sql+=" ORDER BY t.date DESC,t.id DESC"
             rows=self.store.conn.execute(sql,args).fetchall()
-            tree=ttk.Treeview(table_holder,columns=("date","type","payer","recipient","amount","method","reference","description"),
-                              show="headings")
-            headings={"date":"تاریخ انتقال","type":"نوع","payer":"پرداخت‌کننده","recipient":"دریافت‌کننده",
-                      "amount":"مبلغ (تومان)","method":"روش پرداخت","reference":"شماره پیگیری","description":"توضیحات"}
-            widths={"date":105,"type":85,"payer":125,"recipient":140,"amount":135,"method":110,"reference":120,"description":180}
-            for col in headings:
-                tree.heading(col,text=headings[col])
-                tree.column(col,anchor="center",width=widths[col])
+            tree=ttk.Treeview(table_holder,columns=("date","type","payer","counterparty","amount","method","reference","description"),show="headings")
+            headings={"date":"تاریخ","type":"نوع","payer":"پرداخت‌کننده","counterparty":"طرف حساب","amount":"مبلغ (تومان)","method":"روش پرداخت","reference":"شماره پیگیری","description":"توضیحات"}
+            widths={"date":105,"type":85,"payer":125,"counterparty":145,"amount":135,"method":110,"reference":120,"description":180}
+            for col in headings:tree.heading(col,text=headings[col]);tree.column(col,anchor="center",width=widths[col])
             tree.pack(side="left",fill="both",expand=True)
-            sb=ttk.Scrollbar(table_holder,orient="vertical",command=tree.yview)
-            sb.pack(side="right",fill="y"); tree.configure(yscrollcommand=sb.set)
+            sb=ttk.Scrollbar(table_holder,orient="vertical",command=tree.yview);sb.pack(side="right",fill="y");tree.configure(yscrollcommand=sb.set)
             for r in rows:
-                tree.insert("","end",iid=str(r["id"]),values=(r["date"],r["operation_type"],r["payer_name"],
-                    r["recipient"],money(r["amount"]),r["payment_method"],r["reference"],r["description"]))
+                tree.insert("","end",iid=str(r["id"]),values=(r["date"],r["operation_type"],r["payer_name"],r["counterparty_name"],money(r["amount"]),r["payment_method"],r["reference"],r["description"]))
             tree_ref["tree"]=tree
             paid=sum(r["amount"] for r in rows if r["operation_type"]=="پرداخت")
             received=sum(r["amount"] for r in rows if r["operation_type"]=="دریافت")
-            for w in summary.winfo_children(): w.destroy()
-            for title,val,color in [("جمع پرداخت‌ها",paid,self.RED),("جمع دریافت‌ها",received,self.GREEN),
-                                    ("تعداد رکوردها",len(rows),self.ACCENT)]:
-                self.card(summary,title,(money(val)+" تومان") if isinstance(val,int) and title!="تعداد رکوردها" else str(val),color).pack(
-                    side="right",fill="x",expand=True,padx=5)
+            for w in summary.winfo_children():w.destroy()
+            for title,val,color in [("جمع پرداخت‌ها",paid,self.RED),("جمع دریافت‌ها",received,self.GREEN),("تعداد رکوردها",len(rows),self.ACCENT)]:
+                shown=(money(val)+" تومان") if title!="تعداد رکوردها" else str(val)
+                self.card(summary,title,shown,color).pack(side="right",fill="x",expand=True,padx=5)
             return tree
-
         def open_form(record_id=None):
             existing=self.store.conn.execute("SELECT * FROM payment_receipts WHERE id=?",(record_id,)).fetchone() if record_id else None
-            if record_id and not existing:
-                messagebox.showerror("یافت نشد","رکورد انتخاب‌شده پیدا نشد."); return
-            win=tk.Toplevel(self); win.title("ثبت پرداخت / دریافت" if not existing else "اصلاح پرداخت / دریافت")
-            win.geometry("560x690"); win.configure(bg=self.BG); win.transient(self); win.grab_set()
-            self.label(win,"اطلاعات انتقال وجه",16,bold=True).pack(anchor="e",padx=22,pady=16)
-            form=tk.Frame(win,bg=self.PANEL,padx=22,pady=18); form.pack(fill="both",expand=True,padx=18,pady=8)
+            if record_id and not existing:messagebox.showerror("یافت نشد","رکورد انتخاب‌شده پیدا نشد.");return
+            win=tk.Toplevel(self);win.title("ثبت پرداخت / دریافت" if not existing else "اصلاح پرداخت / دریافت")
+            win.geometry(f"560x{min(690,max(500,self.winfo_screenheight()-100))}");win.minsize(440,420);win.configure(bg=self.BG);win.transient(self);win.grab_set()
+            modal_canvas=tk.Canvas(win,bg=self.BG,highlightthickness=0)
+            modal_scroll=ttk.Scrollbar(win,orient="vertical",command=modal_canvas.yview)
+            modal_canvas.configure(yscrollcommand=modal_scroll.set)
+            modal_scroll.pack(side="right",fill="y");modal_canvas.pack(side="left",fill="both",expand=True)
+            modal_inner=tk.Frame(modal_canvas,bg=self.BG)
+            modal_window=modal_canvas.create_window((0,0),window=modal_inner,anchor="nw")
+            modal_inner.bind("<Configure>",lambda e:modal_canvas.configure(scrollregion=modal_canvas.bbox("all")))
+            modal_canvas.bind("<Configure>",lambda e:modal_canvas.itemconfigure(modal_window,width=e.width))
+            self.label(modal_inner,"اطلاعات انتقال وجه",16,bold=True).pack(anchor="e",padx=22,pady=16)
+            form=tk.Frame(modal_inner,bg=self.PANEL,padx=22,pady=18);form.pack(fill="both",expand=True,padx=18,pady=8)
             type_var=tk.StringVar(value=existing["operation_type"] if existing else "پرداخت")
             payer_options={"انتخاب نشده":None}
-            for p in payers: payer_options[p["name"]]=p["id"]
-            current_payer=self.store.conn.execute("SELECT name FROM payers WHERE id=?",
-                (existing["payer_id"],)).fetchone() if existing and existing["payer_id"] else None
-            payer_name=current_payer["name"] if current_payer and current_payer["name"] in payer_options else "انتخاب نشده"
-            payer_name_var=tk.StringVar(value=payer_name)
-            recipient_var=tk.StringVar(value=existing["recipient"] if existing else "")
+            for p in payers:payer_options[p["name"]]=p["id"]
+            current_payer=self.store.conn.execute("SELECT name FROM payers WHERE id=?",(existing["payer_id"],)).fetchone() if existing and existing["payer_id"] else None
+            payer_var=tk.StringVar(value=current_payer["name"] if current_payer and current_payer["name"] in payer_options else "انتخاب نشده")
+            cp_options={"انتخاب طرف حساب":None}
+            for cp in counterparties:cp_options[cp["name"]]=cp["id"]
+            current_cp=self.store.conn.execute("SELECT name FROM counterparties WHERE id=?",(existing["counterparty_id"],)).fetchone() if existing and existing["counterparty_id"] else None
+            cp_value=current_cp["name"] if current_cp and current_cp["name"] in cp_options else "انتخاب طرف حساب"
+            if existing and cp_value=="انتخاب طرف حساب":
+                cp_value=existing["recipient"] if existing["recipient"] in cp_options else cp_value
+            cp_var=tk.StringVar(value=cp_value)
             amount_var=tk.StringVar(value=(f"{existing['amount']:,}".replace(",","/") if existing else ""))
             date_var=tk.StringVar(value=existing["date"] if existing else jalali_today())
             method_var=tk.StringVar(value=existing["payment_method"] if existing else "کارت‌به‌کارت")
             reference_var=tk.StringVar(value=existing["reference"] if existing else "")
             description_var=tk.StringVar(value=existing["description"] if existing else "")
-            self.form_field(form,"نوع عملیات",ttk.Combobox(form,textvariable=type_var,
-                values=["پرداخت","دریافت"],state="readonly",width=38))
-            self.form_field(form,"پرداخت‌کننده (از فهرست هزینه‌کنندگان)",ttk.Combobox(form,textvariable=payer_name_var,
-                values=list(payer_options),state="readonly",width=38))
-            self.form_field(form,"دریافت‌کننده / طرف حساب",self.entry(form,recipient_var,41))
-            amount_entry=self.entry(form,amount_var,41)
-            amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount_var))
+            self.form_field(form,"نوع عملیات",ttk.Combobox(form,textvariable=type_var,values=["پرداخت","دریافت"],state="readonly",width=38))
+            self.form_field(form,"پرداخت‌کننده (از فهرست هزینه‌کنندگان)",ttk.Combobox(form,textvariable=payer_var,values=list(payer_options),state="readonly",width=38))
+            self.form_field(form,"طرف حساب (از فهرست طرف حساب‌ها)",ttk.Combobox(form,textvariable=cp_var,values=list(cp_options),state="readonly",width=38))
+            amount_entry=self.entry(form,amount_var,41);amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount_var))
             self.form_field(form,"مبلغ (تومان)",amount_entry)
             self.form_field(form,"تاریخ انتقال",self.entry(form,date_var,41))
-            self.form_field(form,"روش پرداخت",ttk.Combobox(form,textvariable=method_var,
-                values=["نقدی","کارت‌به‌کارت","واریز بانکی","چک","سایر"],width=38))
+            self.form_field(form,"روش پرداخت",ttk.Combobox(form,textvariable=method_var,values=["نقدی","کارت‌به‌کارت","واریز بانکی","چک","سایر"],width=38))
             self.form_field(form,"شماره پیگیری / مرجع",self.entry(form,reference_var,41))
             self.form_field(form,"توضیحات",self.entry(form,description_var,48))
             def save():
                 try:
                     amount=int(amount_var.get().replace("/","").replace(",","").replace("٬","").strip())
-                    if amount<=0 or not date_var.get().strip() or not recipient_var.get().strip():
-                        raise ValueError
-                    values=(type_var.get(),payer_options.get(payer_name_var.get()),recipient_var.get().strip(),
-                            amount,date_var.get().strip(),method_var.get().strip(),reference_var.get().strip(),
-                            description_var.get().strip())
+                    cp_id=cp_options.get(cp_var.get())
+                    if amount<=0 or not date_var.get().strip() or not cp_id:raise ValueError
+                    cp_name=cp_var.get().strip()
+                    values=(type_var.get(),payer_options.get(payer_var.get()),cp_id,cp_name,amount,date_var.get().strip(),method_var.get().strip(),reference_var.get().strip(),description_var.get().strip())
                     self.store.backup()
                     if existing:
-                        self.store.conn.execute("""UPDATE payment_receipts SET operation_type=?,payer_id=?,recipient=?,
-                            amount=?,date=?,payment_method=?,reference=?,description=? WHERE id=?""",values+(record_id,))
+                        self.store.conn.execute("""UPDATE payment_receipts SET operation_type=?,payer_id=?,counterparty_id=?,recipient=?,amount=?,date=?,payment_method=?,reference=?,description=? WHERE id=?""",values+(record_id,))
                     else:
-                        self.store.conn.execute("""INSERT INTO payment_receipts(operation_type,payer_id,recipient,
-                            amount,date,payment_method,reference,description,created_at)
-                            VALUES(?,?,?,?,?,?,?,?,?)""",values+(datetime.now().isoformat(timespec="seconds"),))
-                    self.store.conn.commit(); win.destroy(); refresh()
-                    messagebox.showinfo("ذخیره شد","اطلاعات پرداخت / دریافت ذخیره شد.")
-                except ValueError:
-                    messagebox.showerror("ورودی نامعتبر","مبلغ مثبت، تاریخ و نام دریافت‌کننده را وارد کنید.",parent=win)
-                except Exception as exc:
-                    messagebox.showerror("خطا",str(exc),parent=win)
+                        self.store.conn.execute("""INSERT INTO payment_receipts(operation_type,payer_id,counterparty_id,recipient,amount,date,payment_method,reference,description,created_at)
+                            VALUES(?,?,?,?,?,?,?,?,?,?)""",values+(datetime.now().isoformat(timespec="seconds"),))
+                    self.store.conn.commit();win.destroy();refresh();messagebox.showinfo("ذخیره شد","اطلاعات پرداخت / دریافت ذخیره شد.")
+                except ValueError:messagebox.showerror("ورودی نامعتبر","مبلغ مثبت، تاریخ و انتخاب طرف حساب الزامی است.",parent=win)
+                except Exception as exc:messagebox.showerror("خطا",str(exc),parent=win)
             self.button(form,"ذخیره اطلاعات",save,"green").pack(anchor="e",pady=18)
             self.button(form,"انصراف",win.destroy).pack(anchor="e")
-
         def edit_selected():
-            tree=tree_ref["tree"]
-            sel=tree.selection() if tree else ()
-            if not sel:
-                messagebox.showwarning("انتخاب رکورد","ابتدا یک ردیف را انتخاب کنید."); return
+            tree=tree_ref["tree"];sel=tree.selection() if tree else ()
+            if not sel:messagebox.showwarning("انتخاب رکورد","ابتدا یک ردیف را انتخاب کنید.");return
             open_form(int(sel[0]))
         def delete_selected():
-            tree=tree_ref["tree"]
-            sel=tree.selection() if tree else ()
-            if not sel:
-                messagebox.showwarning("انتخاب رکورد","ابتدا یک ردیف را انتخاب کنید."); return
+            tree=tree_ref["tree"];sel=tree.selection() if tree else ()
+            if not sel:messagebox.showwarning("انتخاب رکورد","ابتدا یک ردیف را انتخاب کنید.");return
             if messagebox.askyesno("حذف رکورد","این رکورد پرداخت / دریافت حذف شود؟"):
-                self.store.backup()
-                self.store.conn.execute("DELETE FROM payment_receipts WHERE id=?",(int(sel[0]),))
-                self.store.conn.commit(); refresh()
+                self.store.backup();self.store.conn.execute("DELETE FROM payment_receipts WHERE id=?",(int(sel[0]),));self.store.conn.commit();refresh()
         self.button(filters,"اعمال فیلتر",refresh,"accent").pack(side="right",padx=4)
-        self.button(filters,"پاک‌کردن",lambda:(op_var.set("همه موارد"),payer_var.set("همه پرداخت‌کنندگان"),query_var.set(""),refresh())).pack(side="right",padx=4)
+        self.button(filters,"پاک‌کردن",lambda:(op_var.set("همه موارد"),payer_var.set("همه پرداخت‌کنندگان"),counterparty_var.set("همه طرف حساب‌ها"),query_var.set(""),refresh())).pack(side="right",padx=4)
         self.button(actions,"＋ ثبت مورد جدید",lambda:open_form(),"green").pack(side="right",padx=4)
         self.button(actions,"✎ اصلاح مورد انتخاب‌شده",edit_selected,"accent").pack(side="right",padx=4)
         self.button(actions,"حذف مورد انتخاب‌شده",delete_selected,"red").pack(side="right",padx=4)
-        tree=refresh()
-        tree.bind("<Double-1>",lambda e:edit_selected())
+        tree=refresh();tree.bind("<Double-1>",lambda e:edit_selected())
 
     def show_projects(self):
         self.clear()
@@ -872,125 +950,129 @@ class App(tk.Tk):
     def show_reports(self):
         self.clear()
         self.label(self.content,"📊 گزارش‌گیری مالی",18,bold=True).pack(anchor="e",pady=(0,14))
-        controls=tk.Frame(self.content,bg=self.PANEL,padx=14,pady=12); controls.pack(fill="x")
+        controls=tk.Frame(self.content,bg=self.PANEL,padx=14,pady=12);controls.pack(fill="x")
         kind=tk.StringVar(value="هزینه به تفکیک هزینه‌کننده و پروژه")
-        start=tk.StringVar(); end=tk.StringVar()
+        start=tk.StringVar();end=tk.StringVar()
         payer_rows=self.store.conn.execute("SELECT id,name FROM payers ORDER BY name").fetchall()
         payer_map={"همه هزینه‌کنندگان":None}
-        for p in payer_rows: payer_map[p["name"]]=p["id"]
+        for p in payer_rows:payer_map[p["name"]]=p["id"]
         projects=self.store.conn.execute("SELECT id,name FROM projects ORDER BY name").fetchall()
         project_map={"همه پروژه‌ها":None}
-        for p in projects: project_map[p["name"]]=p["id"]
+        for p in projects:project_map[p["name"]]=p["id"]
         categories=self.store.conn.execute("SELECT id,name FROM income_categories ORDER BY name").fetchall()
         income_cat_map={"همه دسته‌های درآمد":None}
-        for c in categories: income_cat_map[c["name"]]=c["id"]
-        payer=tk.StringVar(value="همه هزینه‌کنندگان")
-        project=tk.StringVar(value="همه پروژه‌ها")
-        incat=tk.StringVar(value="همه دسته‌های درآمد")
-        self.label(controls,"نوع گزارش",9,self.MUTED).pack(side="right",padx=4)
-        ttk.Combobox(controls,textvariable=kind,state="readonly",width=34,values=[
-            "هزینه به تفکیک هزینه‌کننده و پروژه","هزینه به تفکیک پروژه","هزینه به تفکیک دسته‌بندی",
-            "ریز هزینه‌ها","درآمد به تفکیک پروژه","درآمد به تفکیک دسته‌بندی","ریز درآمدها","خلاصه مالی"]).pack(side="right",padx=4)
-        self.label(controls,"هزینه‌کننده",9,self.MUTED).pack(side="right",padx=3)
-        ttk.Combobox(controls,textvariable=payer,values=list(payer_map),state="readonly",width=17).pack(side="right",padx=3)
-        self.label(controls,"پروژه",9,self.MUTED).pack(side="right",padx=3)
-        ttk.Combobox(controls,textvariable=project,values=list(project_map),state="readonly",width=17).pack(side="right",padx=3)
-        self.label(controls,"دسته درآمد",9,self.MUTED).pack(side="right",padx=3)
-        ttk.Combobox(controls,textvariable=incat,values=list(income_cat_map),state="readonly",width=17).pack(side="right",padx=3)
-        self.label(controls,"از تاریخ",9,self.MUTED).pack(side="right",padx=3)
-        self.entry(controls,start,11).pack(side="right",padx=3,ipady=4)
-        self.label(controls,"تا تاریخ",9,self.MUTED).pack(side="right",padx=3)
-        self.entry(controls,end,11).pack(side="right",padx=3,ipady=4)
-        holder=tk.Frame(self.content,bg=self.BG); holder.pack(fill="both",expand=True,pady=12)
-        summary=tk.Label(self.content,text="",bg=self.BG,fg=self.GREEN,font=("Tahoma",12,"bold")); summary.pack(anchor="e",pady=5)
-        current_rows=[]
-        current_headers=[]
+        for c in categories:income_cat_map[c["name"]]=c["id"]
+        cps=self.store.conn.execute("SELECT id,name FROM counterparties ORDER BY name").fetchall()
+        cp_map={"همه طرف حساب‌ها":None}
+        for cp in cps:cp_map[cp["name"]]=cp["id"]
+        payer=tk.StringVar(value="همه هزینه‌کنندگان");project=tk.StringVar(value="همه پروژه‌ها")
+        incat=tk.StringVar(value="همه دسته‌های درآمد");counterparty=tk.StringVar(value="همه طرف حساب‌ها")
+        operation=tk.StringVar(value="همه موارد")
+        kinds=["هزینه به تفکیک هزینه‌کننده و پروژه","هزینه به تفکیک پروژه","هزینه به تفکیک دسته‌بندی","ریز هزینه‌ها",
+               "درآمد به تفکیک پروژه","درآمد به تفکیک دسته‌بندی","ریز درآمدها","خلاصه مالی",
+               "پرداخت و دریافت به تفکیک طرف حساب","ریز پرداخت و دریافت","خلاصه پرداخت و دریافت"]
+        filter_grid=tk.Frame(controls,bg=self.PANEL);filter_grid.pack(fill="x")
+        for col in range(3):filter_grid.grid_columnconfigure(col,weight=1)
+        def add_filter(row,col,title,widget_factory,span=1):
+            cell=tk.Frame(filter_grid,bg=self.PANEL);cell.grid(row=row,column=col,columnspan=span,sticky="ew",padx=5,pady=4)
+            self.label(cell,title,9,self.MUTED).pack(anchor="e",pady=(0,3))
+            widget=widget_factory(cell);widget.pack(fill="x")
+        add_filter(0,0,"نوع گزارش",lambda parent:ttk.Combobox(parent,textvariable=kind,state="readonly",values=kinds),3)
+        add_filter(1,0,"هزینه‌کننده",lambda parent:ttk.Combobox(parent,textvariable=payer,values=list(payer_map),state="readonly"))
+        add_filter(1,1,"طرف حساب",lambda parent:ttk.Combobox(parent,textvariable=counterparty,values=list(cp_map),state="readonly"))
+        add_filter(1,2,"نوع عملیات",lambda parent:ttk.Combobox(parent,textvariable=operation,values=["همه موارد","پرداخت","دریافت"],state="readonly"))
+        add_filter(2,0,"پروژه",lambda parent:ttk.Combobox(parent,textvariable=project,values=list(project_map),state="readonly"))
+        add_filter(2,1,"دسته درآمد",lambda parent:ttk.Combobox(parent,textvariable=incat,values=list(income_cat_map),state="readonly"))
+        add_filter(2,2,"از تاریخ",lambda parent:self.entry(parent,start,14))
+        add_filter(3,0,"تا تاریخ",lambda parent:self.entry(parent,end,14))
+        report_buttons=tk.Frame(controls,bg=self.PANEL);report_buttons.pack(fill="x",pady=(8,0))
+        holder=tk.Frame(self.content,bg=self.BG);holder.pack(fill="both",expand=True,pady=12)
+        summary=tk.Label(self.content,text="",bg=self.BG,fg=self.GREEN,font=("Tahoma",12,"bold"));summary.pack(anchor="e",pady=5)
+        current_rows=[];current_headers=[]
         def generate():
             nonlocal current_rows,current_headers
-            for w in holder.winfo_children(): w.destroy()
-            k=kind.get()
+            for w in holder.winfo_children():w.destroy()
+            k=kind.get();args=[]
             if k in ("هزینه به تفکیک هزینه‌کننده و پروژه","هزینه به تفکیک پروژه","هزینه به تفکیک دسته‌بندی","ریز هزینه‌ها"):
-                sql="""SELECT e.date,COALESCE(py.name,'ثبت نشده') payer,COALESCE(p.name,'عمومی') project,
-                       e.category,e.amount,e.description FROM expenses e
-                       LEFT JOIN payers py ON py.id=e.payer_id LEFT JOIN projects p ON p.id=e.project_id WHERE 1=1"""
-                args=[]
-                if start.get().strip(): sql+=" AND e.date>=?"; args.append(start.get().strip())
-                if end.get().strip(): sql+=" AND e.date<=?"; args.append(end.get().strip())
-                if payer.get()!="همه هزینه‌کنندگان": sql+=" AND e.payer_id=?"; args.append(payer_map[payer.get()])
-                if project.get()!="همه پروژه‌ها": sql+=" AND e.project_id=?"; args.append(project_map[project.get()])
+                sql="""SELECT e.date,COALESCE(py.name,'ثبت نشده') payer,COALESCE(p.name,'عمومی') project,e.category,e.amount,e.description
+                       FROM expenses e LEFT JOIN payers py ON py.id=e.payer_id LEFT JOIN projects p ON p.id=e.project_id WHERE 1=1"""
+                if start.get().strip():sql+=" AND e.date>=?";args.append(start.get().strip())
+                if end.get().strip():sql+=" AND e.date<=?";args.append(end.get().strip())
+                if payer.get()!="همه هزینه‌کنندگان":sql+=" AND e.payer_id=?";args.append(payer_map[payer.get()])
+                if project.get()!="همه پروژه‌ها":sql+=" AND e.project_id=?";args.append(project_map[project.get()])
                 if k=="هزینه به تفکیک هزینه‌کننده و پروژه":
-                    sql="SELECT payer,project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY payer,project ORDER BY amount DESC"
-                    current_headers=["هزینه‌کننده","پروژه","تعداد","مجموع هزینه (تومان)"]
-                    current_rows=self.store.conn.execute(sql,args).fetchall()
+                    sql="SELECT payer,project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY payer,project ORDER BY amount DESC";current_headers=["هزینه‌کننده","پروژه","تعداد","مجموع هزینه (تومان)"]
                 elif k=="هزینه به تفکیک پروژه":
-                    sql="SELECT project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY project ORDER BY amount DESC"
-                    current_headers=["پروژه","تعداد","مجموع هزینه (تومان)"]
-                    current_rows=self.store.conn.execute(sql,args).fetchall()
+                    sql="SELECT project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY project ORDER BY amount DESC";current_headers=["پروژه","تعداد","مجموع هزینه (تومان)"]
                 elif k=="هزینه به تفکیک دسته‌بندی":
-                    sql="SELECT category,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY category ORDER BY amount DESC"
-                    current_headers=["دسته‌بندی","تعداد","مجموع هزینه (تومان)"]
-                    current_rows=self.store.conn.execute(sql,args).fetchall()
-                else:
-                    sql+=" ORDER BY e.date DESC,e.id DESC"
-                    current_headers=["تاریخ","هزینه‌کننده","پروژه","دسته‌بندی","مبلغ (تومان)","شرح"]
-                    current_rows=self.store.conn.execute(sql,args).fetchall()
-            elif k in ("درآمد به تفکیک پروژه","درآمد به تفکیک دسته‌بندی","ریز درآمدها"):
-                sql="""SELECT i.date,COALESCE(p.name,'عمومی') project,COALESCE(c.name,'بدون دسته') category,
-                       i.amount,i.description FROM incomes i LEFT JOIN projects p ON p.id=i.project_id
-                       LEFT JOIN income_categories c ON c.id=i.category_id WHERE 1=1"""
-                args=[]
-                if start.get().strip(): sql+=" AND i.date>=?"; args.append(start.get().strip())
-                if end.get().strip(): sql+=" AND i.date<=?"; args.append(end.get().strip())
-                if project.get()!="همه پروژه‌ها": sql+=" AND i.project_id=?"; args.append(project_map[project.get()])
-                if incat.get()!="همه دسته‌های درآمد": sql+=" AND i.category_id=?"; args.append(income_cat_map[incat.get()])
-                if k=="درآمد به تفکیک پروژه":
-                    sql="SELECT project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY project ORDER BY amount DESC"
-                    current_headers=["پروژه","تعداد","مجموع درآمد (تومان)"]
-                elif k=="درآمد به تفکیک دسته‌بندی":
-                    sql="SELECT category,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY category ORDER BY amount DESC"
-                    current_headers=["دسته‌بندی","تعداد","مجموع درآمد (تومان)"]
-                else:
-                    sql+=" ORDER BY i.date DESC,i.id DESC"
-                    current_headers=["تاریخ","پروژه","دسته‌بندی","مبلغ (تومان)","شرح"]
+                    sql="SELECT category,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY category ORDER BY amount DESC";current_headers=["دسته‌بندی","تعداد","مجموع هزینه (تومان)"]
+                else:sql+=" ORDER BY e.date DESC,e.id DESC";current_headers=["تاریخ","هزینه‌کننده","پروژه","دسته‌بندی","مبلغ (تومان)","شرح"]
                 current_rows=self.store.conn.execute(sql,args).fetchall()
+            elif k in ("درآمد به تفکیک پروژه","درآمد به تفکیک دسته‌بندی","ریز درآمدها"):
+                sql="""SELECT i.date,COALESCE(p.name,'عمومی') project,COALESCE(c.name,'بدون دسته') category,i.amount,i.description
+                       FROM incomes i LEFT JOIN projects p ON p.id=i.project_id LEFT JOIN income_categories c ON c.id=i.category_id WHERE 1=1"""
+                if start.get().strip():sql+=" AND i.date>=?";args.append(start.get().strip())
+                if end.get().strip():sql+=" AND i.date<=?";args.append(end.get().strip())
+                if project.get()!="همه پروژه‌ها":sql+=" AND i.project_id=?";args.append(project_map[project.get()])
+                if incat.get()!="همه دسته‌های درآمد":sql+=" AND i.category_id=?";args.append(income_cat_map[incat.get()])
+                if k=="درآمد به تفکیک پروژه":sql="SELECT project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY project ORDER BY amount DESC";current_headers=["پروژه","تعداد","مجموع درآمد (تومان)"]
+                elif k=="درآمد به تفکیک دسته‌بندی":sql="SELECT category,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY category ORDER BY amount DESC";current_headers=["دسته‌بندی","تعداد","مجموع درآمد (تومان)"]
+                else:sql+=" ORDER BY i.date DESC,i.id DESC";current_headers=["تاریخ","پروژه","دسته‌بندی","مبلغ (تومان)","شرح"]
+                current_rows=self.store.conn.execute(sql,args).fetchall()
+            elif k in ("پرداخت و دریافت به تفکیک طرف حساب","ریز پرداخت و دریافت","خلاصه پرداخت و دریافت"):
+                sql="""SELECT t.date,t.operation_type,COALESCE(cp.name,t.recipient) counterparty,
+                       COALESCE(py.name,'—') payer,t.amount,t.payment_method,t.reference,t.description
+                       FROM payment_receipts t LEFT JOIN counterparties cp ON cp.id=t.counterparty_id
+                       LEFT JOIN payers py ON py.id=t.payer_id WHERE 1=1"""
+                if start.get().strip():sql+=" AND t.date>=?";args.append(start.get().strip())
+                if end.get().strip():sql+=" AND t.date<=?";args.append(end.get().strip())
+                if counterparty.get()!="همه طرف حساب‌ها":sql+=" AND t.counterparty_id=?";args.append(cp_map[counterparty.get()])
+                if operation.get()!="همه موارد":sql+=" AND t.operation_type=?";args.append(operation.get())
+                if k=="پرداخت و دریافت به تفکیک طرف حساب":
+                    sql="SELECT operation_type,counterparty,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY operation_type,counterparty ORDER BY operation_type,amount DESC"
+                    current_headers=["نوع عملیات","طرف حساب","تعداد","مجموع (تومان)"]
+                elif k=="خلاصه پرداخت و دریافت":
+                    rows=self.store.conn.execute(sql,args).fetchall()
+                    paid=sum(r["amount"] for r in rows if r["operation_type"]=="پرداخت")
+                    received=sum(r["amount"] for r in rows if r["operation_type"]=="دریافت")
+                    current_headers=["عنوان","مبلغ (تومان)","تعداد رکورد"]
+                    current_rows=[("مجموع پرداخت‌ها",paid,sum(1 for r in rows if r["operation_type"]=="پرداخت")),
+                                  ("مجموع دریافت‌ها",received,sum(1 for r in rows if r["operation_type"]=="دریافت"))]
+                else:
+                    sql+=" ORDER BY t.date DESC,t.id DESC";current_headers=["تاریخ","نوع عملیات","طرف حساب","پرداخت‌کننده","مبلغ (تومان)","روش پرداخت","شماره پیگیری","توضیحات"]
+                if k!="خلاصه پرداخت و دریافت":current_rows=self.store.conn.execute(sql,args).fetchall()
             else:
-                income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes WHERE date>=? AND date<=?",
-                    (start.get().strip() or "0000",end.get().strip() or "9999")).fetchone()[0]
-                expense=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE date>=? AND date<=?",
-                    (start.get().strip() or "0000",end.get().strip() or "9999")).fetchone()[0]
-                current_headers=["عنوان","مبلغ (تومان)"]
-                current_rows=[("مجموع درآمد",income),("مجموع هزینه",expense),("مانده",income-expense)]
+                income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes WHERE date>=? AND date<=?",(start.get().strip() or "0000",end.get().strip() or "9999")).fetchone()[0]
+                expense=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE date>=? AND date<=?",(start.get().strip() or "0000",end.get().strip() or "9999")).fetchone()[0]
+                current_headers=["عنوان","مبلغ (تومان)"];current_rows=[("مجموع درآمد",income),("مجموع هزینه",expense),("مانده",income-expense)]
             tree=ttk.Treeview(holder,columns=[f"c{i}" for i in range(len(current_headers))],show="headings")
-            for i,h in enumerate(current_headers):
-                tree.heading(f"c{i}",text=h); tree.column(f"c{i}",anchor="center",width=170)
+            for i,h in enumerate(current_headers):tree.heading(f"c{i}",text=h);tree.column(f"c{i}",anchor="center",width=160)
             tree.pack(fill="both",expand=True)
             for r in current_rows:
                 vals=[]
-                for v in tuple(r):
-                    vals.append(money(v) if isinstance(v,(int,float)) and len(vals)==len(current_headers)-1 else v)
+                for v in tuple(r):vals.append(money(v) if isinstance(v,(int,float)) else v)
                 tree.insert("","end",values=vals)
-            amount_index = current_headers.index("مجموع هزینه (تومان)") if "مجموع هزینه (تومان)" in current_headers else (
-                current_headers.index("مجموع درآمد (تومان)") if "مجموع درآمد (تومان)" in current_headers else (
-                current_headers.index("مبلغ (تومان)") if "مبلغ (تومان)" in current_headers else -1))
-            total=sum(int(r[amount_index] or 0) for r in current_rows) if amount_index>=0 and current_rows else 0
+            money_cols=[i for i,h in enumerate(current_headers) if "مبلغ" in h or "مجموع" in h]
+            total=0
+            if current_rows and money_cols:
+                ix=money_cols[-1]
+                total=sum(int(r[ix] or 0) for r in current_rows)
             summary.config(text=f"مجموع مبالغ این گزارش: {money(total)} تومان  |  تعداد ردیف: {len(current_rows)}")
         def export_report():
-            if not current_rows: generate()
+            generate()
             path=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV","*.csv")],initialfile="financial_report.csv")
-            if not path: return
+            if not path:return
             with open(path,"w",newline="",encoding="utf-8-sig") as f:
-                w=csv.writer(f); w.writerow(current_headers)
-                for r in current_rows: w.writerow(list(r))
+                w=csv.writer(f);w.writerow(current_headers)
+                for r in current_rows:w.writerow(list(r))
             messagebox.showinfo("گزارش ذخیره شد","فایل CSV گزارش ذخیره شد.")
         def export_pdf():
-            generate()
-            self.export_pdf_report(current_headers,current_rows,"گزارش مالی دخل‌وخرج")
-        self.button(controls,"🔎 تهیه گزارش",generate,"accent").pack(side="right",padx=5)
-        self.button(controls,"📄 خروجی PDF",export_pdf,"green").pack(side="right",padx=5)
-        self.button(controls,"📤 خروجی CSV",export_report).pack(side="right",padx=5)
-        self.label(self.content,"تاریخ‌ها را با قالب YYYY/MM/DD وارد کنید؛ فیلترها را می‌توانید ترکیبی استفاده کنید.",9,self.MUTED).pack(anchor="e")
+            generate();self.export_pdf_report(current_headers,current_rows,"گزارش مالی دخل‌وخرج")
+        self.button(report_buttons,"🔎 تهیه گزارش",generate,"accent").pack(side="right",padx=4)
+        self.button(report_buttons,"📄 خروجی PDF",export_pdf,"green").pack(side="right",padx=4)
+        self.button(report_buttons,"📤 خروجی CSV",export_report).pack(side="right",padx=4)
+        self.label(self.content,"تاریخ‌ها را با قالب YYYY/MM/DD وارد کنید؛ فیلترها را می‌توانید ترکیبی استفاده کنید.",9,self.MUTED).pack(anchor="e",pady=(0,10))
         generate()
-
 
     def export_pdf_report(self, headers, rows, title="گزارش مالی"):
         path=filedialog.asksaveasfilename(defaultextension=".pdf",filetypes=[("PDF","*.pdf")],
