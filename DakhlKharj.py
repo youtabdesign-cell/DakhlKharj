@@ -9,7 +9,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_NAME = "دخل‌وخرج"
 
 def app_root():
@@ -89,8 +89,21 @@ class Store:
         for name in ("پیش‌پرداخت مشتری", "دریافت مرحله‌ای", "تسویه حساب", "دریافت متفرقه"):
             cur.execute("INSERT OR IGNORE INTO income_categories(name,created_at) VALUES(?,?)",
                         (name, datetime.now().isoformat(timespec="seconds")))
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','2')")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.3.0')")
+        cur.execute("""CREATE TABLE IF NOT EXISTS payment_receipts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_type TEXT NOT NULL CHECK(operation_type IN ('پرداخت','دریافت')),
+            payer_id INTEGER NULL REFERENCES payers(id) ON DELETE SET NULL,
+            recipient TEXT NOT NULL,
+            amount INTEGER NOT NULL CHECK(amount > 0),
+            date TEXT NOT NULL,
+            payment_method TEXT DEFAULT '',
+            reference TEXT DEFAULT '',
+            description TEXT DEFAULT '',
+            created_at TEXT NOT NULL)""")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_date ON payment_receipts(date)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_payer ON payment_receipts(payer_id)")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','3')")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.4.0')")
         self.conn.commit()
 
     def backup(self, label="auto"):
@@ -198,9 +211,11 @@ class App(tk.Tk):
         colors={"normal":("#e2e8f0","#1e293b"),"accent":("#2563eb","white"),
                 "green":("#059669","white"),"red":("#dc2626","white")}
         bg,fg=colors[kind]
+        active = {"normal":"#cbd5e1","accent":"#1d4ed8","green":"#047857","red":"#b91c1c"}[kind]
         return tk.Button(parent,text=text,command=command,bg=bg,fg=fg,
-                         activebackground=bg,activeforeground=fg,relief="flat",
-                         padx=14,pady=8,cursor="hand2",font=("Tahoma",9,"bold"))
+                         activebackground=active,activeforeground=fg,relief="raised",bd=1,
+                         highlightthickness=0,padx=16,pady=9,cursor="hand2",
+                         font=("Tahoma",9,"bold"))
 
     def entry(self,parent,var,width=20):
         return tk.Entry(parent,textvariable=var,width=width,bg=self.PANEL2,fg=self.FG,
@@ -220,8 +235,8 @@ class App(tk.Tk):
         nav_items=[("⌂  داشبورد",self.show_dashboard),("＋  ثبت هزینه",self.show_add_expense),
             ("▤  هزینه‌ها",self.show_expenses),("＋  ثبت درآمد",self.show_add_income),
             ("▥  درآمدها",self.show_incomes),("♙  هزینه‌کنندگان",self.show_payers),
-            ("▰  پروژه‌ها",self.show_projects),("◷  گزارش‌ها",self.show_reports),
-            ("▣  پشتیبان‌گیری",self.backup_now)]
+            ("▰  پروژه‌ها",self.show_projects),("⇄  پرداخت و دریافت",self.show_payment_receipts),
+            ("◷  گزارش‌ها",self.show_reports),("▣  پشتیبان‌گیری",self.backup_now)]
         for txt,cmd in nav_items:
             tk.Button(sidebar,text=txt,command=cmd,anchor="e",bg="#1b355f",fg="#f8fafc",
                 activebackground="#3159a4",activeforeground="white",relief="flat",bd=0,
@@ -523,6 +538,161 @@ class App(tk.Tk):
         self.button(bar,"اعمال فیلتر",load,"accent").pack(side="right",padx=5)
         self.button(bar,"مدیریت دسته‌بندی‌ها",self.show_income_categories).pack(side="right",padx=5)
         load()
+
+
+    def show_payment_receipts(self):
+        """Independent cash-transfer ledger; never included in income/expense totals."""
+        self.clear()
+        self.label(self.content,"⇄  ثبت و پیگیری پرداخت و دریافت",18,bold=True).pack(anchor="e",pady=(0,12))
+        self.label(self.content,"این بخش مستقل از ماژول‌های هزینه و درآمد است و در جمع‌های مالی آن‌ها محاسبه نمی‌شود.",
+                   9,self.MUTED).pack(anchor="e",pady=(0,12))
+
+        filters=tk.Frame(self.content,bg=self.PANEL,padx=12,pady=12)
+        filters.pack(fill="x",pady=(0,12))
+        op_var=tk.StringVar(value="همه موارد")
+        payer_var=tk.StringVar(value="همه پرداخت‌کنندگان")
+        query_var=tk.StringVar()
+        payers=self.store.conn.execute("SELECT id,name FROM payers ORDER BY name").fetchall()
+        payer_map={"همه پرداخت‌کنندگان":None}
+        for person in payers:
+            payer_map[person["name"]]=person["id"]
+        ttk.Combobox(filters,textvariable=op_var,values=["همه موارد","پرداخت","دریافت"],
+                     state="readonly",width=14).pack(side="right",padx=4)
+        ttk.Combobox(filters,textvariable=payer_var,values=list(payer_map),
+                     state="readonly",width=20).pack(side="right",padx=4)
+        self.entry(filters,query_var,25).pack(side="right",padx=4,ipady=5)
+        self.label(filters,"جست‌وجو",9,self.MUTED).pack(side="right",padx=4)
+
+        summary=tk.Frame(self.content,bg=self.BG)
+        summary.pack(fill="x",pady=(0,10))
+        table_holder=tk.Frame(self.content,bg=self.BG)
+        table_holder.pack(fill="both",expand=True)
+        actions=tk.Frame(self.content,bg=self.BG)
+        actions.pack(fill="x",pady=8)
+        tree_ref={"tree":None}
+
+        def refresh():
+            for w in table_holder.winfo_children():
+                w.destroy()
+            sql="""SELECT t.*,COALESCE(py.name,'—') payer_name
+                   FROM payment_receipts t LEFT JOIN payers py ON py.id=t.payer_id
+                   WHERE 1=1"""
+            args=[]
+            if op_var.get()!="همه موارد":
+                sql+=" AND t.operation_type=?"; args.append(op_var.get())
+            if payer_var.get()!="همه پرداخت‌کنندگان":
+                sql+=" AND t.payer_id=?"; args.append(payer_map[payer_var.get()])
+            term=query_var.get().strip()
+            if term:
+                sql+=" AND (t.recipient LIKE ? OR t.reference LIKE ? OR t.description LIKE ? OR t.date LIKE ? OR py.name LIKE ?)"
+                args.extend([f"%{term}%"]*5)
+            sql+=" ORDER BY t.date DESC,t.id DESC"
+            rows=self.store.conn.execute(sql,args).fetchall()
+            tree=ttk.Treeview(table_holder,columns=("date","type","payer","recipient","amount","method","reference","description"),
+                              show="headings")
+            headings={"date":"تاریخ انتقال","type":"نوع","payer":"پرداخت‌کننده","recipient":"دریافت‌کننده",
+                      "amount":"مبلغ (تومان)","method":"روش پرداخت","reference":"شماره پیگیری","description":"توضیحات"}
+            widths={"date":105,"type":85,"payer":125,"recipient":140,"amount":135,"method":110,"reference":120,"description":180}
+            for col in headings:
+                tree.heading(col,text=headings[col])
+                tree.column(col,anchor="center",width=widths[col])
+            tree.pack(side="left",fill="both",expand=True)
+            sb=ttk.Scrollbar(table_holder,orient="vertical",command=tree.yview)
+            sb.pack(side="right",fill="y"); tree.configure(yscrollcommand=sb.set)
+            for r in rows:
+                tree.insert("","end",iid=str(r["id"]),values=(r["date"],r["operation_type"],r["payer_name"],
+                    r["recipient"],money(r["amount"]),r["payment_method"],r["reference"],r["description"]))
+            tree_ref["tree"]=tree
+            paid=sum(r["amount"] for r in rows if r["operation_type"]=="پرداخت")
+            received=sum(r["amount"] for r in rows if r["operation_type"]=="دریافت")
+            for w in summary.winfo_children(): w.destroy()
+            for title,val,color in [("جمع پرداخت‌ها",paid,self.RED),("جمع دریافت‌ها",received,self.GREEN),
+                                    ("تعداد رکوردها",len(rows),self.ACCENT)]:
+                self.card(summary,title,(money(val)+" تومان") if isinstance(val,int) and title!="تعداد رکوردها" else str(val),color).pack(
+                    side="right",fill="x",expand=True,padx=5)
+            return tree
+
+        def open_form(record_id=None):
+            existing=self.store.conn.execute("SELECT * FROM payment_receipts WHERE id=?",(record_id,)).fetchone() if record_id else None
+            if record_id and not existing:
+                messagebox.showerror("یافت نشد","رکورد انتخاب‌شده پیدا نشد."); return
+            win=tk.Toplevel(self); win.title("ثبت پرداخت / دریافت" if not existing else "اصلاح پرداخت / دریافت")
+            win.geometry("560x690"); win.configure(bg=self.BG); win.transient(self); win.grab_set()
+            self.label(win,"اطلاعات انتقال وجه",16,bold=True).pack(anchor="e",padx=22,pady=16)
+            form=tk.Frame(win,bg=self.PANEL,padx=22,pady=18); form.pack(fill="both",expand=True,padx=18,pady=8)
+            type_var=tk.StringVar(value=existing["operation_type"] if existing else "پرداخت")
+            payer_options={"انتخاب نشده":None}
+            for p in payers: payer_options[p["name"]]=p["id"]
+            current_payer=self.store.conn.execute("SELECT name FROM payers WHERE id=?",
+                (existing["payer_id"],)).fetchone() if existing and existing["payer_id"] else None
+            payer_name=current_payer["name"] if current_payer and current_payer["name"] in payer_options else "انتخاب نشده"
+            payer_name_var=tk.StringVar(value=payer_name)
+            recipient_var=tk.StringVar(value=existing["recipient"] if existing else "")
+            amount_var=tk.StringVar(value=(f"{existing['amount']:,}".replace(",","/") if existing else ""))
+            date_var=tk.StringVar(value=existing["date"] if existing else jalali_today())
+            method_var=tk.StringVar(value=existing["payment_method"] if existing else "کارت‌به‌کارت")
+            reference_var=tk.StringVar(value=existing["reference"] if existing else "")
+            description_var=tk.StringVar(value=existing["description"] if existing else "")
+            self.form_field(form,"نوع عملیات",ttk.Combobox(form,textvariable=type_var,
+                values=["پرداخت","دریافت"],state="readonly",width=38))
+            self.form_field(form,"پرداخت‌کننده (از فهرست هزینه‌کنندگان)",ttk.Combobox(form,textvariable=payer_name_var,
+                values=list(payer_options),state="readonly",width=38))
+            self.form_field(form,"دریافت‌کننده / طرف حساب",self.entry(form,recipient_var,41))
+            amount_entry=self.entry(form,amount_var,41)
+            amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount_var))
+            self.form_field(form,"مبلغ (تومان)",amount_entry)
+            self.form_field(form,"تاریخ انتقال",self.entry(form,date_var,41))
+            self.form_field(form,"روش پرداخت",ttk.Combobox(form,textvariable=method_var,
+                values=["نقدی","کارت‌به‌کارت","واریز بانکی","چک","سایر"],width=38))
+            self.form_field(form,"شماره پیگیری / مرجع",self.entry(form,reference_var,41))
+            self.form_field(form,"توضیحات",self.entry(form,description_var,48))
+            def save():
+                try:
+                    amount=int(amount_var.get().replace("/","").replace(",","").replace("٬","").strip())
+                    if amount<=0 or not date_var.get().strip() or not recipient_var.get().strip():
+                        raise ValueError
+                    values=(type_var.get(),payer_options.get(payer_name_var.get()),recipient_var.get().strip(),
+                            amount,date_var.get().strip(),method_var.get().strip(),reference_var.get().strip(),
+                            description_var.get().strip())
+                    self.store.backup()
+                    if existing:
+                        self.store.conn.execute("""UPDATE payment_receipts SET operation_type=?,payer_id=?,recipient=?,
+                            amount=?,date=?,payment_method=?,reference=?,description=? WHERE id=?""",values+(record_id,))
+                    else:
+                        self.store.conn.execute("""INSERT INTO payment_receipts(operation_type,payer_id,recipient,
+                            amount,date,payment_method,reference,description,created_at)
+                            VALUES(?,?,?,?,?,?,?,?,?)""",values+(datetime.now().isoformat(timespec="seconds"),))
+                    self.store.conn.commit(); win.destroy(); refresh()
+                    messagebox.showinfo("ذخیره شد","اطلاعات پرداخت / دریافت ذخیره شد.")
+                except ValueError:
+                    messagebox.showerror("ورودی نامعتبر","مبلغ مثبت، تاریخ و نام دریافت‌کننده را وارد کنید.",parent=win)
+                except Exception as exc:
+                    messagebox.showerror("خطا",str(exc),parent=win)
+            self.button(form,"ذخیره اطلاعات",save,"green").pack(anchor="e",pady=18)
+            self.button(form,"انصراف",win.destroy).pack(anchor="e")
+
+        def edit_selected():
+            tree=tree_ref["tree"]
+            sel=tree.selection() if tree else ()
+            if not sel:
+                messagebox.showwarning("انتخاب رکورد","ابتدا یک ردیف را انتخاب کنید."); return
+            open_form(int(sel[0]))
+        def delete_selected():
+            tree=tree_ref["tree"]
+            sel=tree.selection() if tree else ()
+            if not sel:
+                messagebox.showwarning("انتخاب رکورد","ابتدا یک ردیف را انتخاب کنید."); return
+            if messagebox.askyesno("حذف رکورد","این رکورد پرداخت / دریافت حذف شود؟"):
+                self.store.backup()
+                self.store.conn.execute("DELETE FROM payment_receipts WHERE id=?",(int(sel[0]),))
+                self.store.conn.commit(); refresh()
+        self.button(filters,"اعمال فیلتر",refresh,"accent").pack(side="right",padx=4)
+        self.button(filters,"پاک‌کردن",lambda:(op_var.set("همه موارد"),payer_var.set("همه پرداخت‌کنندگان"),query_var.set(""),refresh())).pack(side="right",padx=4)
+        self.button(actions,"＋ ثبت مورد جدید",lambda:open_form(),"green").pack(side="right",padx=4)
+        self.button(actions,"✎ اصلاح مورد انتخاب‌شده",edit_selected,"accent").pack(side="right",padx=4)
+        self.button(actions,"حذف مورد انتخاب‌شده",delete_selected,"red").pack(side="right",padx=4)
+        tree=refresh()
+        tree.bind("<Double-1>",lambda e:edit_selected())
 
     def show_projects(self):
         self.clear()
