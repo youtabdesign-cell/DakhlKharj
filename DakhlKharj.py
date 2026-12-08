@@ -3,13 +3,13 @@
 DakhlKharj v1.0 - Portable project expense manager
 Run with Python 3.10+; build on Windows with build_windows.bat.
 """
-import os, sys, sqlite3, shutil, csv, subprocess, traceback, json, hashlib, hmac, secrets
+import os, sys, sqlite3, shutil, csv, subprocess, traceback, json, hashlib, hmac, secrets, re
 from pathlib import Path
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 APP_NAME = "دخل‌وخرج"
 
 def app_root():
@@ -44,6 +44,44 @@ def jalali_today():
     else:
         jm=7+(days-186)//30; jd=1+(days-186)%30
     return f"{jy:04d}/{jm:02d}/{jd:02d}"
+
+
+def gregorian_to_jalali(gy, gm, gd):
+    """Convert a Gregorian date to YYYY/MM/DD Jalali format."""
+    gdm=[0,31,59,90,120,151,181,212,243,273,304,334]
+    gy2=gy+1 if gm>2 else gy
+    days=355666+365*gy+(gy2+3)//4-(gy2+99)//100+(gy2+399)//400+gd+gdm[gm-1]
+    jy=-1595+33*(days//12053); days%=12053
+    jy+=4*(days//1461); days%=1461
+    if days>365:
+        jy+=(days-1)//365; days=(days-1)%365
+    if days<186:
+        jm=1+days//31; jd=1+days%31
+    else:
+        jm=7+(days-186)//30; jd=1+(days-186)%30
+    return f"{jy:04d}/{jm:02d}/{jd:02d}"
+
+
+def normalize_jalali_date(value):
+    """Convert Gregorian-looking YYYY/MM/DD or YYYY-MM-DD values; preserve Jalali dates."""
+    if value is None:
+        return value
+    original=str(value)
+    raw=original.strip()
+    trans=str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    raw=raw.translate(trans)
+    match=re.fullmatch(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", raw)
+    if not match:
+        return original
+    year,month,day=map(int,match.groups())
+    # Jalali dates (e.g. 1405/09/17) are deliberately left unchanged.
+    if not 1700 <= year <= 2300:
+        return original
+    try:
+        datetime(year,month,day)
+    except ValueError:
+        return original
+    return gregorian_to_jalali(year,month,day)
 
 class Store:
     def __init__(self):
@@ -118,8 +156,28 @@ class Store:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_date ON payment_receipts(date)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_payer ON payment_receipts(payer_id)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_receipts_counterparty ON payment_receipts(counterparty_id)")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','4')")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.6.0')")
+
+        # Convert legacy Gregorian transaction dates to Jalali, while preserving
+        # dates already entered in Jalali. Back up the database before conversion.
+        date_updates=[]
+        for table in ("expenses", "incomes", "payment_receipts"):
+            for row in cur.execute(f"SELECT id,date FROM {table}").fetchall():
+                converted=normalize_jalali_date(row["date"])
+                if converted != row["date"]:
+                    date_updates.append((table,row["id"],converted))
+        if date_updates:
+            # Finalize schema migrations before invoking SQLite's backup API.
+            self.conn.commit()
+            stamp=datetime.now().strftime("%Y%m%d_%H%M%S")
+            backup_path=BACKUP_DIR/f"before_jalali_date_conversion_{stamp}.db"
+            backup_conn=sqlite3.connect(backup_path)
+            self.conn.backup(backup_conn)
+            backup_conn.close()
+            for table,record_id,converted in date_updates:
+                cur.execute(f"UPDATE {table} SET date=? WHERE id=?",(converted,record_id))
+
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','5')")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.7.0')")
         self.conn.commit()
 
     def backup(self, label="auto"):
@@ -419,20 +477,20 @@ class App(tk.Tk):
         payer_map={"انتخاب نشده":None}
         for person in payer_rows: payer_map[person["name"]]=person["id"]
         payer_var=tk.StringVar(value="انتخاب نشده")
-        date=tk.StringVar(value=datetime.now().strftime("%Y/%m/%d")); desc=tk.StringVar()
+        date=tk.StringVar(value=jalali_today()); desc=tk.StringVar()
         self.form_field(form,"پروژه",ttk.Combobox(form,textvariable=project_var,values=list(project_map),state="readonly",width=35))
         self.form_field(form,"هزینه‌کننده",ttk.Combobox(form,textvariable=payer_var,values=list(payer_map),state="readonly",width=35))
         self.form_field(form,"دسته‌بندی",ttk.Combobox(form,textvariable=cat,values=self.CATEGORIES,state="readonly",width=35))
         amount_entry=self.entry(form,amount,38)
         amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount))
         self.form_field(form,"مبلغ (تومان)  |  جداکننده سه‌رقمی با /",amount_entry)
-        self.form_field(form,"تاریخ (شمسی یا دلخواه)",self.entry(form,date,38))
+        self.form_field(form,"تاریخ شمسی (سال/ماه/روز)",self.entry(form,date,38))
         self.form_field(form,"شرح هزینه",self.entry(form,desc,55))
         def save():
             try:
                 a=int(amount.get().replace(",","").replace("/","").replace("٬","").strip())
                 if a<=0: raise ValueError()
-                d=date.get().strip()
+                d=normalize_jalali_date(date.get().strip())
                 if not d: raise ValueError()
                 self.store.backup()
                 self.store.conn.execute("""INSERT INTO expenses(project_id,payer_id,category,amount,date,description,created_at)
@@ -517,13 +575,13 @@ class App(tk.Tk):
         project_var=tk.StringVar(value=pick(project_map,existing["project_id"] if existing else None,"بدون پروژه"))
         cat_var=tk.StringVar(value=pick(cat_map,existing["category_id"] if existing else None,"بدون دسته‌بندی"))
         amount=tk.StringVar(value=money(existing["amount"]) if existing else "")
-        date=tk.StringVar(value=existing["date"] if existing else datetime.now().strftime("%Y/%m/%d"))
+        date=tk.StringVar(value=normalize_jalali_date(existing["date"]) if existing else jalali_today())
         desc=tk.StringVar(value=existing["description"] if existing else "")
         self.form_field(form,"پروژه",ttk.Combobox(form,textvariable=project_var,values=list(project_map),state="readonly",width=38))
         self.form_field(form,"دسته‌بندی درآمد",ttk.Combobox(form,textvariable=cat_var,values=list(cat_map),state="readonly",width=38))
         amount_entry=self.entry(form,amount,38); amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount))
         self.form_field(form,"مبلغ دریافتی (تومان)",amount_entry)
-        self.form_field(form,"تاریخ دریافت",self.entry(form,date,38))
+        self.form_field(form,"تاریخ دریافت (شمسی)",self.entry(form,date,38))
         self.form_field(form,"شرح / نام مشتری",self.entry(form,desc,55))
         def save():
             try:
@@ -532,10 +590,10 @@ class App(tk.Tk):
                 self.store.backup()
                 if editing:
                     self.store.conn.execute("UPDATE incomes SET project_id=?,category_id=?,amount=?,date=?,description=? WHERE id=?",
-                        (project_map[project_var.get()],cat_map[cat_var.get()],a,date.get().strip(),desc.get().strip(),income_id))
+                        (project_map[project_var.get()],cat_map[cat_var.get()],a,normalize_jalali_date(date.get().strip()),desc.get().strip(),income_id))
                 else:
                     self.store.conn.execute("""INSERT INTO incomes(project_id,category_id,amount,date,description,created_at)
-                        VALUES(?,?,?,?,?,?)""",(project_map[project_var.get()],cat_map[cat_var.get()],a,date.get().strip(),
+                        VALUES(?,?,?,?,?,?)""",(project_map[project_var.get()],cat_map[cat_var.get()],a,normalize_jalali_date(date.get().strip()),
                         desc.get().strip(),datetime.now().isoformat(timespec="seconds")))
                 self.store.conn.commit(); messagebox.showinfo("ذخیره شد","اطلاعات درآمد ذخیره شد."); self.show_incomes()
             except ValueError: messagebox.showerror("ورودی نامعتبر","مبلغ باید عدد صحیح بزرگ‌تر از صفر و تاریخ الزامی است.")
@@ -781,7 +839,7 @@ class App(tk.Tk):
             self.form_field(form,"طرف حساب (از فهرست طرف حساب‌ها)",ttk.Combobox(form,textvariable=cp_var,values=list(cp_options),state="readonly",width=38))
             amount_entry=self.entry(form,amount_var,41);amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount_var))
             self.form_field(form,"مبلغ (تومان)",amount_entry)
-            self.form_field(form,"تاریخ انتقال",self.entry(form,date_var,41))
+            self.form_field(form,"تاریخ انتقال (شمسی)",self.entry(form,date_var,41))
             self.form_field(form,"روش پرداخت",ttk.Combobox(form,textvariable=method_var,values=["نقدی","کارت‌به‌کارت","واریز بانکی","چک","سایر"],width=38))
             self.form_field(form,"شماره پیگیری / مرجع",self.entry(form,reference_var,41))
             self.form_field(form,"توضیحات",self.entry(form,description_var,48))
@@ -791,7 +849,7 @@ class App(tk.Tk):
                     cp_id=cp_options.get(cp_var.get())
                     if amount<=0 or not date_var.get().strip() or not cp_id:raise ValueError
                     cp_name=cp_var.get().strip()
-                    values=(type_var.get(),payer_options.get(payer_var.get()),cp_id,cp_name,amount,date_var.get().strip(),method_var.get().strip(),reference_var.get().strip(),description_var.get().strip())
+                    values=(type_var.get(),payer_options.get(payer_var.get()),cp_id,cp_name,amount,normalize_jalali_date(date_var.get().strip()),method_var.get().strip(),reference_var.get().strip(),description_var.get().strip())
                     self.store.backup()
                     if existing:
                         self.store.conn.execute("""UPDATE payment_receipts SET operation_type=?,payer_id=?,counterparty_id=?,recipient=?,amount=?,date=?,payment_method=?,reference=?,description=? WHERE id=?""",values+(record_id,))
@@ -926,13 +984,13 @@ class App(tk.Tk):
         for person in payer_rows: payer_map[person["name"]]=person["id"]
         current_payer=self.store.conn.execute("SELECT name FROM payers WHERE id=?",(row["payer_id"],)).fetchone() if row["payer_id"] else None
         payer_var=tk.StringVar(value=current_payer["name"] if current_payer else "انتخاب نشده")
-        amount_var=tk.StringVar(value=f"{row['amount']:,}".replace(",","/")); date_var=tk.StringVar(value=row["date"]); desc_var=tk.StringVar(value=row["description"])
+        amount_var=tk.StringVar(value=f"{row['amount']:,}".replace(",","/")); date_var=tk.StringVar(value=normalize_jalali_date(row["date"])); desc_var=tk.StringVar(value=row["description"])
         self.form_field(form,"پروژه",ttk.Combobox(form,textvariable=project_var,values=list(pmap),state="readonly",width=38))
         self.form_field(form,"هزینه‌کننده",ttk.Combobox(form,textvariable=payer_var,values=list(payer_map),state="readonly",width=38))
         self.form_field(form,"دسته‌بندی",ttk.Combobox(form,textvariable=category_var,values=self.CATEGORIES,state="readonly",width=38))
         amount_entry=self.entry(form,amount_var,40); amount_entry.bind("<KeyRelease>",lambda e:self.format_amount_entry(amount_entry,amount_var))
         self.form_field(form,"مبلغ (تومان)",amount_entry)
-        self.form_field(form,"تاریخ",self.entry(form,date_var,40))
+        self.form_field(form,"تاریخ (شمسی)",self.entry(form,date_var,40))
         self.form_field(form,"شرح هزینه",self.entry(form,desc_var,50))
         def save_edit():
             try:
@@ -940,7 +998,7 @@ class App(tk.Tk):
                 if amount<=0 or not date_var.get().strip(): raise ValueError
                 self.store.backup()
                 self.store.conn.execute("""UPDATE expenses SET project_id=?,payer_id=?,category=?,amount=?,date=?,description=? WHERE id=?""",
-                    (pmap[project_var.get()],payer_map.get(payer_var.get()),category_var.get(),amount,date_var.get().strip(),desc_var.get().strip(),expense_id))
+                    (pmap[project_var.get()],payer_map.get(payer_var.get()),category_var.get(),amount,normalize_jalali_date(date_var.get().strip()),desc_var.get().strip(),expense_id))
                 self.store.conn.commit(); win.destroy(); reload_callback()
                 messagebox.showinfo("ذخیره شد","اصلاحات هزینه با موفقیت ذخیره شد.")
             except ValueError: messagebox.showerror("ورودی نامعتبر","مبلغ باید عدد صحیح بزرگ‌تر از صفر باشد و تاریخ خالی نباشد.")
@@ -983,8 +1041,8 @@ class App(tk.Tk):
         add_filter(1,2,"نوع عملیات",lambda parent:ttk.Combobox(parent,textvariable=operation,values=["همه موارد","پرداخت","دریافت"],state="readonly"))
         add_filter(2,0,"پروژه",lambda parent:ttk.Combobox(parent,textvariable=project,values=list(project_map),state="readonly"))
         add_filter(2,1,"دسته درآمد",lambda parent:ttk.Combobox(parent,textvariable=incat,values=list(income_cat_map),state="readonly"))
-        add_filter(2,2,"از تاریخ",lambda parent:self.entry(parent,start,14))
-        add_filter(3,0,"تا تاریخ",lambda parent:self.entry(parent,end,14))
+        add_filter(2,2,"از تاریخ (شمسی)",lambda parent:self.entry(parent,start,14))
+        add_filter(3,0,"تا تاریخ (شمسی)",lambda parent:self.entry(parent,end,14))
         report_buttons=tk.Frame(controls,bg=self.PANEL);report_buttons.pack(fill="x",pady=(8,0))
         holder=tk.Frame(self.content,bg=self.BG);holder.pack(fill="both",expand=True,pady=12)
         summary=tk.Label(self.content,text="",bg=self.BG,fg=self.GREEN,font=("Tahoma",12,"bold"));summary.pack(anchor="e",pady=5)
@@ -993,11 +1051,13 @@ class App(tk.Tk):
             nonlocal current_rows,current_headers
             for w in holder.winfo_children():w.destroy()
             k=kind.get();args=[]
+            start_date=normalize_jalali_date(start.get().strip()) if start.get().strip() else ""
+            end_date=normalize_jalali_date(end.get().strip()) if end.get().strip() else ""
             if k in ("هزینه به تفکیک هزینه‌کننده و پروژه","هزینه به تفکیک پروژه","هزینه به تفکیک دسته‌بندی","ریز هزینه‌ها"):
                 sql="""SELECT e.date,COALESCE(py.name,'ثبت نشده') payer,COALESCE(p.name,'عمومی') project,e.category,e.amount,e.description
                        FROM expenses e LEFT JOIN payers py ON py.id=e.payer_id LEFT JOIN projects p ON p.id=e.project_id WHERE 1=1"""
-                if start.get().strip():sql+=" AND e.date>=?";args.append(start.get().strip())
-                if end.get().strip():sql+=" AND e.date<=?";args.append(end.get().strip())
+                if start_date:sql+=" AND e.date>=?";args.append(start_date)
+                if end_date:sql+=" AND e.date<=?";args.append(end_date)
                 if payer.get()!="همه هزینه‌کنندگان":sql+=" AND e.payer_id=?";args.append(payer_map[payer.get()])
                 if project.get()!="همه پروژه‌ها":sql+=" AND e.project_id=?";args.append(project_map[project.get()])
                 if k=="هزینه به تفکیک هزینه‌کننده و پروژه":
@@ -1011,8 +1071,8 @@ class App(tk.Tk):
             elif k in ("درآمد به تفکیک پروژه","درآمد به تفکیک دسته‌بندی","ریز درآمدها"):
                 sql="""SELECT i.date,COALESCE(p.name,'عمومی') project,COALESCE(c.name,'بدون دسته') category,i.amount,i.description
                        FROM incomes i LEFT JOIN projects p ON p.id=i.project_id LEFT JOIN income_categories c ON c.id=i.category_id WHERE 1=1"""
-                if start.get().strip():sql+=" AND i.date>=?";args.append(start.get().strip())
-                if end.get().strip():sql+=" AND i.date<=?";args.append(end.get().strip())
+                if start_date:sql+=" AND i.date>=?";args.append(start_date)
+                if end_date:sql+=" AND i.date<=?";args.append(end_date)
                 if project.get()!="همه پروژه‌ها":sql+=" AND i.project_id=?";args.append(project_map[project.get()])
                 if incat.get()!="همه دسته‌های درآمد":sql+=" AND i.category_id=?";args.append(income_cat_map[incat.get()])
                 if k=="درآمد به تفکیک پروژه":sql="SELECT project,COUNT(*) count,SUM(amount) amount FROM ("+sql+") GROUP BY project ORDER BY amount DESC";current_headers=["پروژه","تعداد","مجموع درآمد (تومان)"]
@@ -1024,8 +1084,8 @@ class App(tk.Tk):
                        COALESCE(py.name,'—') payer,t.amount,t.payment_method,t.reference,t.description
                        FROM payment_receipts t LEFT JOIN counterparties cp ON cp.id=t.counterparty_id
                        LEFT JOIN payers py ON py.id=t.payer_id WHERE 1=1"""
-                if start.get().strip():sql+=" AND t.date>=?";args.append(start.get().strip())
-                if end.get().strip():sql+=" AND t.date<=?";args.append(end.get().strip())
+                if start_date:sql+=" AND t.date>=?";args.append(start_date)
+                if end_date:sql+=" AND t.date<=?";args.append(end_date)
                 if counterparty.get()!="همه طرف حساب‌ها":sql+=" AND t.counterparty_id=?";args.append(cp_map[counterparty.get()])
                 if operation.get()!="همه موارد":sql+=" AND t.operation_type=?";args.append(operation.get())
                 if k=="پرداخت و دریافت به تفکیک طرف حساب":
@@ -1042,8 +1102,8 @@ class App(tk.Tk):
                     sql+=" ORDER BY t.date DESC,t.id DESC";current_headers=["تاریخ","نوع عملیات","طرف حساب","پرداخت‌کننده","مبلغ (تومان)","روش پرداخت","شماره پیگیری","توضیحات"]
                 if k!="خلاصه پرداخت و دریافت":current_rows=self.store.conn.execute(sql,args).fetchall()
             else:
-                income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes WHERE date>=? AND date<=?",(start.get().strip() or "0000",end.get().strip() or "9999")).fetchone()[0]
-                expense=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE date>=? AND date<=?",(start.get().strip() or "0000",end.get().strip() or "9999")).fetchone()[0]
+                income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes WHERE date>=? AND date<=?",(start_date or "0000",end_date or "9999")).fetchone()[0]
+                expense=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE date>=? AND date<=?",(start_date or "0000",end_date or "9999")).fetchone()[0]
                 current_headers=["عنوان","مبلغ (تومان)"];current_rows=[("مجموع درآمد",income),("مجموع هزینه",expense),("مانده",income-expense)]
             tree=ttk.Treeview(holder,columns=[f"c{i}" for i in range(len(current_headers))],show="headings")
             for i,h in enumerate(current_headers):tree.heading(f"c{i}",text=h);tree.column(f"c{i}",anchor="center",width=160)
@@ -1071,7 +1131,7 @@ class App(tk.Tk):
         self.button(report_buttons,"🔎 تهیه گزارش",generate,"accent").pack(side="right",padx=4)
         self.button(report_buttons,"📄 خروجی PDF",export_pdf,"green").pack(side="right",padx=4)
         self.button(report_buttons,"📤 خروجی CSV",export_report).pack(side="right",padx=4)
-        self.label(self.content,"تاریخ‌ها را با قالب YYYY/MM/DD وارد کنید؛ فیلترها را می‌توانید ترکیبی استفاده کنید.",9,self.MUTED).pack(anchor="e",pady=(0,10))
+        self.label(self.content,"تاریخ‌ها را شمسی و با قالب YYYY/MM/DD وارد کنید؛ فیلترها را می‌توانید ترکیبی استفاده کنید.",9,self.MUTED).pack(anchor="e",pady=(0,10))
         generate()
 
     def export_pdf_report(self, headers, rows, title="گزارش مالی"):
