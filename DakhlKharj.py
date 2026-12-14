@@ -9,7 +9,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 APP_NAME = "دخل‌وخرج"
 
 def app_root():
@@ -177,7 +177,7 @@ class Store:
                 cur.execute(f"UPDATE {table} SET date=? WHERE id=?",(converted,record_id))
 
         cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version','5')")
-        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.7.0')")
+        cur.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('app_version','1.8.0')")
         self.conn.commit()
 
     def backup(self, label="auto"):
@@ -329,13 +329,25 @@ class App(tk.Tk):
             ("♧   طرف حساب‌ها",self.show_counterparties),("▰   مدیریت پروژه‌ها",self.show_projects),
             ("⇄   پرداخت و دریافت",self.show_payment_receipts),("◷   گزارش‌های مالی",self.show_reports),
             ("▣   پشتیبان‌گیری",self.backup_now)]
+        self._nav_buttons=[]
+        def activate_nav(selected, callback):
+            for item in self._nav_buttons:
+                item.configure(bg=("#d6ad55" if item is selected else "#1b365f"),
+                               fg=("#142b50" if item is selected else "#f8fafc"))
+            self._active_nav=selected
+            callback()
         for txt,cmd in nav_items:
-            b=tk.Button(nav_inner,text=txt,command=cmd,anchor="e",bg="#1b365f",fg="#f8fafc",
-                activebackground="#315b91",activeforeground="white",relief="flat",bd=0,
-                font=("Tahoma",10,"bold"),padx=18,pady=9,cursor="hand2",highlightthickness=0)
+            b=tk.Button(nav_inner,text=txt,command=lambda w=None,fn=cmd: activate_nav(w,fn),anchor="e",
+                bg="#1b365f",fg="#f8fafc",activebackground="#d6ad55",activeforeground="#142b50",
+                relief="flat",bd=0,font=("Tahoma",10,"bold"),padx=18,pady=9,cursor="hand2",highlightthickness=0)
+            b.configure(command=lambda w=b,fn=cmd: activate_nav(w,fn))
             b.pack(fill="x",padx=10,pady=3)
-            b.bind("<Enter>",lambda e,w=b: w.configure(bg="#294a78"))
-            b.bind("<Leave>",lambda e,w=b: w.configure(bg="#1b365f"))
+            self._nav_buttons.append(b)
+            b.bind("<Enter>",lambda e,w=b: w.configure(bg=("#d6ad55" if getattr(self,"_active_nav",None) is w else "#294a78")))
+            b.bind("<Leave>",lambda e,w=b: w.configure(bg=("#d6ad55" if getattr(self,"_active_nav",None) is w else "#1b365f")))
+        if self._nav_buttons:
+            self._nav_buttons[0].configure(bg="#d6ad55",fg="#142b50")
+            self._active_nav=self._nav_buttons[0]
         nav_canvas.bind("<MouseWheel>",lambda e:nav_canvas.yview_scroll(int(-e.delta/120),"units"))
         tk.Label(sidebar,text="اطلاعات شما در پوشه Data\nذخیره می‌شود و مستقل از برنامه است.",
                  bg="#142b50",fg="#a9bbd5",justify="right",font=("Tahoma",8),
@@ -391,56 +403,193 @@ class App(tk.Tk):
 
     def show_dashboard(self):
         self.clear()
-        total,projects,count,general=self.totals()
-        income=self.store.conn.execute("SELECT COALESCE(SUM(amount),0) FROM incomes").fetchone()[0]
-        # Welcome banner
-        hero=tk.Frame(self.content,bg="#1d4274",padx=24,pady=18)
-        hero.pack(fill="x",pady=(0,18))
-        hero_right=tk.Frame(hero,bg="#1d4274"); hero_right.pack(side="right",fill="x",expand=True)
-        tk.Label(hero_right,text="نمای کلی وضعیت مالی",bg="#1d4274",fg="white",
-                 font=("Tahoma",19,"bold")).pack(anchor="e")
-        tk.Label(hero_right,text="خلاصه‌ای از درآمدها، هزینه‌ها و فعالیت پروژه‌های شما",
-                 bg="#1d4274",fg="#d9e7fa",font=("Tahoma",9)).pack(anchor="e",pady=(6,0))
-        tk.Label(hero,text=f"{jalali_today()}\nامروز",bg="#2b568e",fg="white",
-                 font=("Tahoma",10,"bold"),justify="center",padx=18,pady=10).pack(side="left")
+        c=self.store.conn
+        total=int(c.execute("SELECT COALESCE(SUM(amount),0) FROM expenses").fetchone()[0] or 0)
+        income=int(c.execute("SELECT COALESCE(SUM(amount),0) FROM incomes").fetchone()[0] or 0)
+        projects=int(c.execute("SELECT COUNT(*) FROM projects").fetchone()[0] or 0)
+        expense_count=int(c.execute("SELECT COUNT(*) FROM expenses").fetchone()[0] or 0)
+        # Palette inspired by the supplied navy / gold dashboard reference.
+        navy="#102b50"; navy2="#173b68"; gold="#d6ad55"; pale="#f8fbff"
+        muted="#708198"; green="#16a56b"; red="#e05252"; blue="#2878d0"
 
-        metrics=tk.Frame(self.content,bg=self.BG); metrics.pack(fill="x",pady=(0,18))
-        metric_data=[("مجموع درآمدها",money(income)+" تومان",self.GREEN,"↗","ثبت‌شده تا امروز"),
-            ("مجموع هزینه‌ها",money(total)+" تومان",self.RED,"↘","ثبت‌شده تا امروز"),
-            ("پروژه‌های فعال",str(projects),self.ACCENT,"▰",f"{count:,} مورد هزینه ثبت شده")]
-        for title,val,col,ico,hint in metric_data:
-            self.card(metrics,title,val,col,ico,hint).pack(side="right",fill="both",expand=True,padx=5)
+        # Header strip with the live Jalali date.
+        hero=tk.Frame(self.content,bg=navy,highlightbackground="#d8b96c",highlightthickness=1)
+        hero.pack(fill="x",pady=(0,14))
+        hero_inner=tk.Frame(hero,bg=navy); hero_inner.pack(fill="x",padx=20,pady=15)
+        tk.Label(hero_inner,text="نمای کلی وضعیت مالی",bg=navy,fg="white",
+                 font=("Tahoma",18,"bold")).pack(side="right",anchor="e")
+        tk.Label(hero_inner,text=f"امروز  {jalali_today()}   |   خلاصه عملکرد مالی پروژه‌ها",
+                 bg=navy,fg="#d5e2f2",font=("Tahoma",9,"bold")).pack(side="left",anchor="w")
 
-        quick=tk.Frame(self.content,bg=self.BG); quick.pack(fill="x",pady=(0,16))
-        tk.Label(quick,text="دسترسی سریع",bg=self.BG,fg="#243247",font=("Tahoma",11,"bold")).pack(side="right",padx=(0,12))
-        self.button(quick,"＋ ثبت هزینه",self.show_add_expense,"accent").pack(side="right",padx=4)
-        self.button(quick,"＋ ثبت درآمد",self.show_add_income,"green").pack(side="right",padx=4)
-        self.button(quick,"⇄ پرداخت و دریافت",self.show_payment_receipts).pack(side="right",padx=4)
-        self.button(quick,"◷ گزارش‌ها",self.show_reports).pack(side="right",padx=4)
+        # Four data cards; no income-minus-expense balance card by design.
+        cards=tk.Frame(self.content,bg=self.BG); cards.pack(fill="x",pady=(0,13))
+        card_data=[("مجموع درآمدها",income,green,"⬆","درآمدهای ثبت‌شده",True),
+                   ("مجموع هزینه‌ها",total,red,"▤","هزینه‌های ثبت‌شده",True),
+                   ("پروژه‌های فعال",projects,blue,"▦","تعداد پروژه‌ها",False),
+                   ("تعداد هزینه‌ها",expense_count,"#b58a32","●","تعداد اسناد هزینه",False)]
+        for idx,(title,value,color,icon,hint,is_money) in enumerate(card_data):
+            outer=tk.Frame(cards,bg="#dce5ef",padx=1,pady=1)
+            outer.pack(side="right",fill="both",expand=True,padx=(4 if idx else 0,4))
+            face=tk.Frame(outer,bg="white",padx=13,pady=12); face.pack(fill="both",expand=True)
+            top=tk.Frame(face,bg="white"); top.pack(fill="x")
+            tk.Label(top,text=icon,bg=color,fg="white",font=("Tahoma",14,"bold"),
+                     width=3,pady=4).pack(side="right")
+            tk.Label(top,text=title,bg="white",fg="#30435d",font=("Tahoma",9,"bold")).pack(side="right",padx=8)
+            amount_lbl=tk.Label(face,text="0",bg="white",fg=color,font=("Tahoma",16,"bold"))
+            amount_lbl.pack(anchor="e",pady=(10,0))
+            tk.Label(face,text=hint,bg="white",fg=muted,font=("Tahoma",8)).pack(anchor="e",pady=(3,0))
+            # Count-up effect uses the actual database value, not placeholder figures.
+            if isinstance(value,int) and value>0:
+                steps=18; interval=24
+                def tick(label=amount_lbl,target=value,n=0,total_steps=steps,with_unit=is_money):
+                    try:
+                        if not label.winfo_exists(): return
+                        current=target if n>=total_steps else int(target*n/total_steps)
+                        label.configure(text=money(current)+(" تومان" if with_unit else ""))
+                        if n<total_steps:
+                            self.after(interval,lambda:tick(label,target,n+1,total_steps,with_unit))
+                    except tk.TclError:
+                        return
+                tick()
+            else:
+                amount_lbl.configure(text=(money(value)+(" تومان" if is_money else "")))
 
-        panels=tk.Frame(self.content,bg=self.BG); panels.pack(fill="both",expand=True)
-        left=tk.Frame(panels,bg="#ffffff",padx=16,pady=14,highlightbackground="#e1e8f1",highlightthickness=1)
-        left.pack(side="left",fill="both",expand=True,padx=(0,8))
-        right=tk.Frame(panels,bg="#ffffff",padx=16,pady=14,highlightbackground="#e1e8f1",highlightthickness=1)
-        right.pack(side="right",fill="both",expand=True,padx=(8,0))
-        self.label(left,"آخرین هزینه‌های ثبت‌شده",12,"#243247",True).pack(anchor="e",pady=(0,10))
-        self.expense_table(left,limit=6)
-        self.label(right,"آخرین درآمدهای ثبت‌شده",12,"#243247",True).pack(anchor="e",pady=(0,10))
-        rows=self.store.conn.execute("""SELECT i.date,COALESCE(p.name,'عمومی') project,
-            COALESCE(c.name,'بدون دسته') category,i.description,i.amount FROM incomes i
-            LEFT JOIN projects p ON p.id=i.project_id LEFT JOIN income_categories c ON c.id=i.category_id
-            ORDER BY i.id DESC LIMIT 6""").fetchall()
-        tree=ttk.Treeview(right,columns=("date","project","category","amount"),show="headings",height=6)
-        for c,h in zip(("date","project","category","amount"),("تاریخ","پروژه","دسته‌بندی","مبلغ (تومان)")):
-            tree.heading(c,text=h); tree.column(c,anchor="center",width=125)
-        tree.pack(fill="both",expand=True)
-        tree.tag_configure("odd",background="#f7f9fc")
-        for idx,r in enumerate(rows):
-            tree.insert("","end",values=(r["date"],r["project"],r["category"],money(r["amount"])),
-                        tags=("odd" if idx%2 else "even",))
-        # compact footer note keeps independent cash transfers clearly separate
-        tk.Label(self.content,text="نکته: پرداخت و دریافت در بخش مستقل خود نگهداری می‌شود و در جمع درآمد و هزینه بالا محاسبه نشده است.",
-                 bg=self.BG,fg="#8492a6",font=("Tahoma",8)).pack(anchor="e",pady=(10,0))
+        # Quick actions, styled as prominent compact buttons.
+        quick=tk.Frame(self.content,bg=self.BG); quick.pack(fill="x",pady=(0,14))
+        tk.Label(quick,text="دسترسی سریع",bg=self.BG,fg=navy,font=("Tahoma",10,"bold")).pack(side="right",padx=(0,8))
+        for text,cmd,bg,fg in [
+            ("＋ ثبت هزینه جدید",self.show_add_expense,navy,"white"),
+            ("↗ ثبت درآمد جدید",self.show_add_income,"#dff6e9","#087b4b"),
+            ("⇄ پرداخت و دریافت",self.show_payment_receipts,"#eee9ff","#6044b4"),
+            ("▥ گزارش‌ها",self.show_reports,"#e5efff","#245eae")]:
+            b=tk.Button(quick,text=text,command=cmd,bg=bg,fg=fg,activebackground=gold,
+                        activeforeground=navy,relief="flat",bd=0,padx=13,pady=9,
+                        font=("Tahoma",9,"bold"),cursor="hand2")
+            b.pack(side="right",padx=4)
+            b.bind("<Enter>",lambda e,w=b:w.configure(highlightthickness=1,highlightbackground=gold))
+            b.bind("<Leave>",lambda e,w=b:w.configure(highlightthickness=0))
+
+        # Main analytics row: six-month comparison and real project expense mix.
+        analytics=tk.Frame(self.content,bg=self.BG); analytics.pack(fill="x",pady=(0,13))
+        left=tk.Frame(analytics,bg="white",highlightbackground="#dbe4ef",highlightthickness=1)
+        left.pack(side="left",fill="both",expand=True,padx=(0,7))
+        right=tk.Frame(analytics,bg="white",highlightbackground="#dbe4ef",highlightthickness=1,width=310)
+        right.pack(side="right",fill="both",padx=(7,0)); right.pack_propagate(False)
+        def panel_title(parent,title,icon):
+            bar=tk.Frame(parent,bg=navy2); bar.pack(fill="x")
+            tk.Label(bar,text=f"{icon}  {title}",bg=navy2,fg="white",
+                     font=("Tahoma",10,"bold"),anchor="e",padx=13,pady=10).pack(fill="x")
+        panel_title(left,"مقایسه ماهانه درآمد و هزینه","▥")
+        panel_title(right,"توزیع هزینه‌ها بر اساس پروژه","◉")
+
+        # Build the last six Jalali month keys and query actual saved rows.
+        jy,jm,_=map(int,jalali_today().split("/"))
+        month_names=["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"]
+        month_keys=[]
+        for back in range(5,-1,-1):
+            yy,mm=jy,jm-back
+            while mm<=0: yy-=1; mm+=12
+            month_keys.append((yy,mm))
+        monthly=[]
+        for yy,mm in month_keys:
+            prefix=f"{yy:04d}/{mm:02d}/"
+            ex=int(c.execute("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE date LIKE ?",(prefix+"%",)).fetchone()[0] or 0)
+            inc=int(c.execute("SELECT COALESCE(SUM(amount),0) FROM incomes WHERE date LIKE ?",(prefix+"%",)).fetchone()[0] or 0)
+            monthly.append((month_names[mm-1],inc,ex))
+        chart=tk.Canvas(left,height=220,bg="white",highlightthickness=0)
+        chart.pack(fill="both",expand=True,padx=12,pady=8)
+        def draw_monthly(_event=None):
+            chart.delete("all"); w=max(chart.winfo_width(),380); h=max(chart.winfo_height(),190)
+            pad_l,pad_r,pad_t,pad_b=52,18,18,34
+            plot_w=w-pad_l-pad_r; plot_h=h-pad_t-pad_b
+            maxv=max([max(a,b) for _,a,b in monthly]+[1]); step=10**max(0,len(str(maxv))-1)
+            ceiling=((maxv+step-1)//step)*step
+            for k in range(5):
+                y=pad_t+plot_h*k/4
+                chart.create_line(pad_l,y,w-pad_r,y,fill="#e9eef5")
+                chart.create_text(pad_l-8,y,text=money(int(ceiling*(4-k)/4)),anchor="e",fill="#718198",font=("Tahoma",7))
+            group=plot_w/6; bw=max(7,min(22,group*.25))
+            for i,(name,inc,ex) in enumerate(monthly):
+                center=pad_l+group*(i+.5)
+                for val,xoff,color in ((inc,-bw-2,green),(ex,2,red)):
+                    bh=plot_h*val/ceiling if ceiling else 0
+                    chart.create_rectangle(center+xoff,pad_t+plot_h-bh,center+xoff+bw,pad_t+plot_h,
+                                           fill=color,outline="")
+                chart.create_text(center,pad_t+plot_h+17,text=name,fill="#42536b",font=("Tahoma",8))
+        chart.bind("<Configure>",draw_monthly)
+        chart.after(80,draw_monthly)
+        legend=tk.Frame(left,bg="white"); legend.pack(anchor="center",pady=(0,9))
+        for label,color in (("درآمدها",green),("هزینه‌ها",red)):
+            tk.Label(legend,text="●",fg=color,bg="white",font=("Tahoma",10)).pack(side="right",padx=(8,2))
+            tk.Label(legend,text=label,fg="#53657c",bg="white",font=("Tahoma",8)).pack(side="right",padx=(0,12))
+
+        all_distribution=c.execute("""SELECT COALESCE(p.name,'عمومی') name, SUM(e.amount) amount
+            FROM expenses e LEFT JOIN projects p ON p.id=e.project_id
+            GROUP BY e.project_id ORDER BY amount DESC""").fetchall()
+        distribution=list(all_distribution[:4])
+        if len(all_distribution)>4:
+            distribution.append({"name":"سایر پروژه‌ها",
+                                 "amount":sum(int(r["amount"] or 0) for r in all_distribution[4:])})
+        donut=tk.Canvas(right,width=170,height=170,bg="white",highlightthickness=0)
+        donut.pack(pady=(10,0))
+        palette=["#2878d0","#f39a28","#22a66a","#8b6bd6","#d6ad55"]
+        total_mix=sum(int(r["amount"] or 0) for r in distribution)
+        if total_mix:
+            angle=0
+            for i,r in enumerate(distribution):
+                extent=360*int(r["amount"])/total_mix
+                donut.create_arc(18,12,152,146,start=angle,extent=extent,style="arc",
+                                 outline=palette[i%len(palette)],width=19)
+                angle+=extent
+            donut.create_text(85,72,text=money(total_mix),fill=navy,font=("Tahoma",10,"bold"))
+            donut.create_text(85,91,text="تومان",fill=muted,font=("Tahoma",8))
+        else:
+            donut.create_oval(22,16,148,142,outline="#e8eef5",width=18)
+            donut.create_text(85,79,text="بدون هزینه",fill=muted,font=("Tahoma",9,"bold"))
+        legend_box=tk.Frame(right,bg="white"); legend_box.pack(fill="x",padx=14,pady=(0,12))
+        if distribution:
+            for i,r in enumerate(distribution):
+                line=tk.Frame(legend_box,bg="white"); line.pack(fill="x",pady=2)
+                tk.Label(line,text="●",bg="white",fg=palette[i%len(palette)],font=("Tahoma",9)).pack(side="right")
+                tk.Label(line,text=r["name"],bg="white",fg="#42536b",font=("Tahoma",8)).pack(side="right",padx=5)
+                tk.Label(line,text=money(r["amount"]),bg="white",fg="#42536b",font=("Tahoma",8,"bold")).pack(side="left")
+        else:
+            tk.Label(legend_box,text="هنوز هزینه‌ای برای پروژه‌ها ثبت نشده است",bg="white",fg=muted,
+                     font=("Tahoma",8)).pack(anchor="center")
+
+        # Latest real records in two aligned panels.
+        tables=tk.Frame(self.content,bg=self.BG); tables.pack(fill="both",expand=True,pady=(0,8))
+        exp_panel=tk.Frame(tables,bg="white",highlightbackground="#dbe4ef",highlightthickness=1)
+        exp_panel.pack(side="left",fill="both",expand=True,padx=(0,7))
+        inc_panel=tk.Frame(tables,bg="white",highlightbackground="#dbe4ef",highlightthickness=1)
+        inc_panel.pack(side="right",fill="both",expand=True,padx=(7,0))
+        panel_title(exp_panel,"آخرین هزینه‌های ثبت‌شده","▤")
+        panel_title(inc_panel,"آخرین درآمدهای ثبت‌شده","↗")
+        exrows=c.execute("""SELECT e.date,COALESCE(p.name,'عمومی') project,e.category,e.description,e.amount
+            FROM expenses e LEFT JOIN projects p ON p.id=e.project_id ORDER BY e.id DESC LIMIT 5""").fetchall()
+        inrows=c.execute("""SELECT i.date,COALESCE(p.name,'عمومی') project,i.description,i.amount
+            FROM incomes i LEFT JOIN projects p ON p.id=i.project_id ORDER BY i.id DESC LIMIT 5""").fetchall()
+        for parent,rows,cols,heads in [
+            (exp_panel,exrows,("date","project","category","amount"),("تاریخ","پروژه","دسته‌بندی","مبلغ (تومان)")),
+            (inc_panel,inrows,("date","project","description","amount"),("تاریخ","پروژه","شرح","مبلغ (تومان)"))]:
+            wrap=tk.Frame(parent,bg="white"); wrap.pack(fill="both",expand=True,padx=8,pady=8)
+            tree=ttk.Treeview(wrap,columns=cols,show="headings",height=5)
+            for col,heading in zip(cols,heads):
+                tree.heading(col,text=heading); tree.column(col,anchor="center",width=112,stretch=True)
+            tree.pack(fill="both",expand=True)
+            tree.tag_configure("odd",background="#f3f7fc")
+            for n,row in enumerate(rows):
+                vals=[]
+                for col in cols:
+                    val=row[col]
+                    vals.append(money(val) if col=="amount" else (val or "—"))
+                tree.insert("","end",values=vals,tags=("odd" if n%2 else "even",))
+            if not rows:
+                tk.Label(parent,text="هنوز اطلاعاتی ثبت نشده است",bg="white",fg=muted,
+                         font=("Tahoma",8)).pack(pady=(0,8))
+
+        tk.Label(self.content,text="پرداخت و دریافت در دفتر مستقل خود نگهداری می‌شود و در مجموع درآمد و هزینه محاسبه نمی‌شود.",
+                 bg=self.BG,fg="#718198",font=("Tahoma",8)).pack(anchor="e",pady=(4,8))
 
     def expense_table(self,parent,rows=None,limit=None):
         cols=("date","project","payer","category","description","amount")
